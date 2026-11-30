@@ -1,0 +1,12 @@
+# Sistema e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Saída de build local
+_site/
+# Nunca envie segredos ou dados reais
+.env
+.env.*
+*.pem
+*.key
