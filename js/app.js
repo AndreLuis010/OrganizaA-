@@ -1,21 +1,31 @@
 (function(){
 'use strict';
 
-/* ---------- armazenamento (localStorage com reserva em memória) ---------- */
-var KEY_USERS='organizaai:users', KEY_SESSION='organizaai:session', KEY_DATA='organizaai:data:', KEY_BACKUP='organizaai:backup-v1:';
-var mem={}, persistent=true;
-try{ localStorage.setItem('organizaai:t','1'); localStorage.removeItem('organizaai:t'); }catch(e){ persistent=false; }
-function load(k,fb){
-  try{ var v=localStorage.getItem(k); if(v!==null) return JSON.parse(v); }catch(e){ persistent=false; }
-  return (k in mem)?mem[k]:fb;
+/* ---------- servidor (Supabase) ---------- */
+var CFG=window.OA_CONFIG||{};
+var SB=null;
+try{ if(window.supabase&&CFG.url&&CFG.key) SB=window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}}); }catch(e){ SB=null; }
+var FN_URL=(CFG.url||'')+'/functions/v1/auth-helper';
+function fnCall(action,payload,token){
+  var h={'Content-Type':'application/json',apikey:CFG.key};
+  if(token) h.Authorization='Bearer '+token;
+  return fetch(FN_URL,{method:'POST',headers:h,body:JSON.stringify(Object.assign({action:action},payload||{}))}).then(function(r){
+    return r.json().catch(function(){ return {}; }).then(function(j){
+      if(!r.ok){ var e=new Error(j.error||'server_error'); e.code=j.error||'server_error'; e.status=r.status; throw e; }
+      return j;
+    });
+  });
 }
-function save(k,v){ mem[k]=v; try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){ persistent=false; } }
-function drop(k){ delete mem[k]; try{ localStorage.removeItem(k); }catch(e){} }
 
 /* ---------- utilidades ---------- */
 var $=function(s,r){ return (r||document).querySelector(s); };
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-function uid(){ return Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4); }
+function uid(){
+  if(window.crypto&&crypto.randomUUID) return crypto.randomUUID();
+  var b=crypto.getRandomValues(new Uint8Array(16)); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128;
+  var h=Array.prototype.map.call(b,function(x){ return ('0'+x.toString(16)).slice(-2); }).join('');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+}
 function norm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }
 function pad(n){ return (n<10?'0':'')+n; }
 function isoDay(d){ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
@@ -24,17 +34,25 @@ function addDays(n){ var d=new Date(); d.setDate(d.getDate()+n); return isoDay(d
 function fmtDate(iso){ var p=String(iso||'').split('-'); return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:''; }
 function fmtSize(b){ if(b<1024) return b+' B'; if(b<1048576) return Math.round(b/1024)+' KB'; return (b/1048576).toFixed(1).replace('.',',')+' MB'; }
 function plural(n,a,b){ return n+' '+(n===1?a:b); }
-var cryptoOK=!!(window.crypto&&window.crypto.subtle);
-var enc=new TextEncoder();
-function b64(buf){ var a=new Uint8Array(buf),s=''; for(var i=0;i<a.length;i++) s+=String.fromCharCode(a[i]); return btoa(s); }
-function unb64(s){ var b=atob(s),a=new Uint8Array(b.length); for(var i=0;i<b.length;i++) a[i]=b.charCodeAt(i); return a; }
-var ITER=150000;
-function hashPw(pw,saltB64,iter){
-  return crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']).then(function(key){
-    return crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:unb64(saltB64),iterations:iter},key,256);
-  }).then(b64);
+
+/* mensagens de erro em português, sem expor detalhes técnicos */
+function errMsg(e,fb){
+  if(e&&e.userMessage) return e.userMessage;
+  var m=String((e&&(e.message||e.error_description))||''), c=String((e&&(e.code||e.error))||''), st=e&&e.status;
+  if(/failed to fetch|networkerror|load failed|network request failed/i.test(m)||(typeof navigator!=='undefined'&&navigator.onLine===false)) return 'Sem conexão com o servidor. Verifique sua internet e tente de novo.';
+  if(expired(e)) return 'Sua sessão expirou. Entre novamente.';
+  if(c==='23505') return 'Já existe um registro igual a este.';
+  if(c==='23514'||c==='22001') return 'Algum campo está fora do limite permitido.';
+  if(c==='42501') return 'Você não tem permissão para esta ação.';
+  if(/mime type|not supported|invalid_mime/i.test(m)) return 'Este tipo de arquivo não é aceito. Use PDF, imagem, Word, PowerPoint, Excel, texto ou ZIP.';
+  if(/exceeded the maximum|too large|payload/i.test(m)||st===413) return 'O arquivo é maior que o limite de 25 MB.';
+  if(st===429||/rate_limit/.test(c)||/rate limit/i.test(m)) return 'Muitas tentativas em pouco tempo. Aguarde um instante e tente de novo.';
+  return fb||'Não foi possível concluir. Tente novamente.';
 }
-function newSalt(){ return b64(crypto.getRandomValues(new Uint8Array(16))); }
+function expired(e){
+  var m=String((e&&e.message)||''), c=String((e&&(e.code||e.error))||'');
+  return c==='PGRST301'||c==='PGRST303'||/jwt expired|invalid jwt|jwt/i.test(m)&&/expired|invalid/i.test(m)||c==='session_expired'||c==='bad_jwt';
+}
 
 /* ---------- ícones ---------- */
 var I={
@@ -58,6 +76,9 @@ var I={
   x:'<path d="M6 6l12 12M18 6L6 18"/>',
   clip:'<path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/>',
   back:'<path d="M15 5l-7 7 7 7"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  download:'<path d="M12 4v11M7 11l5 5 5-5"/><path d="M5 20h14"/>',
+  shield:'<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   eye:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
 };
 function ic(n,s){ s=s||18; return '<svg class="ic" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+I[n]+'</svg>'; }
@@ -85,33 +106,15 @@ var PDFWORKER='vendor/pdfjs/pdf.worker.min.js';
 var PDF_MAX_PAGES=30;
 
 /* ---------- estado ---------- */
-var S={view:'landing',page:'dashboard',subjectId:null,formationId:'',user:null,data:null,q:'',fSubject:'',fType:'',flash:null,prefill:'',study:null,quiz:null,fcSubject:'',qzSubject:'',nav:false,regStep:1,reg:null,viewId:null};
-function emptyData(){ return {v:2,formations:[],subjects:[],materials:[],summaries:[],flashcards:[],questions:[]}; }
+var S={view:'boot',page:'dashboard',subjectId:null,formationId:'',user:null,data:null,demo:false,recover:false,q:'',fSubject:'',fType:'',flash:null,prefill:'',study:null,quiz:null,fcSubject:'',qzSubject:'',nav:false,regStep:1,reg:null,viewId:null};
+function emptyData(){ return {formations:[],subjects:[],materials:[],summaries:[],flashcards:[],questions:[]}; }
 function byId(arr,id){ for(var i=0;i<arr.length;i++) if(arr[i].id===id) return arr[i]; return null; }
 function subj(id){ return byId(S.data.subjects,id); }
 function fm(id){ return byId(S.data.formations,id); }
 function subjName(id){ var s=subj(id); return s?s.name:'Sem disciplina'; }
-function persist(){ save(KEY_DATA+S.user.id,S.data); }
-
-/* migração: contas antigas (sem formações) ganham uma formação que reúne as disciplinas existentes */
 function normData(d){
   d=d||{};
   ['formations','subjects','materials','summaries','flashcards','questions'].forEach(function(k){ if(!Array.isArray(d[k])) d[k]=[]; });
-  if(d.v!==2){
-    if(d.subjects.length&&!d.formations.length){
-      var mx=1; d.subjects.forEach(function(s){ if(+s.period>mx) mx=+s.period; });
-      d.formations.push({id:uid(),name:'Formação principal',kind:'graduacao',period:Math.min(mx,12),created:Date.now()});
-      d.migrated=true;
-    }
-    d.v=2;
-  }
-  var bad=d.subjects.some(function(s){ return !s.formationId||!byId(d.formations,s.formationId); });
-  if(bad){
-    var first=d.formations[0];
-    if(!first){ first={id:uid(),name:'Formação principal',kind:'graduacao',period:1,created:Date.now()}; d.formations.push(first); d.migrated=true; }
-    d.subjects.forEach(function(s){ if(!s.formationId||!byId(d.formations,s.formationId)) s.formationId=first.id; });
-  }
-  d.subjects.forEach(function(s){ if(s.desc==null) s.desc=''; });
   return d;
 }
 
@@ -120,53 +123,89 @@ function inScopeSub(s){ return !S.formationId||s.formationId===S.formationId; }
 function scopedSubjects(){ return S.data.subjects.filter(inScopeSub); }
 function scopedMaterials(){ var ok={}; scopedSubjects().forEach(function(s){ ok[s.id]=1; }); return S.data.materials.filter(function(m){ return ok[m.subjectId]; }); }
 function inScopeItem(x){ var s=x.subjectId?subj(x.subjectId):null; if(!s) return true; return inScopeSub(s); }
-
-/* ---------- arquivos anexados: guardados só neste navegador (IndexedDB) ---------- */
-var memFiles={}, idbP=null;
-function fileKey(mid){ return S.user.id+':'+mid; }
-function idbOpen(){
-  if(idbP) return idbP;
-  idbP=new Promise(function(res){
-    try{
-      if(!window.indexedDB){ res(null); return; }
-      var r=window.indexedDB.open('organizaai-files',1);
-      r.onupgradeneeded=function(){ try{ r.result.createObjectStore('files'); }catch(e){} };
-      r.onsuccess=function(){ res(r.result); };
-      r.onerror=function(){ res(null); };
-      r.onblocked=function(){ res(null); };
-    }catch(e){ res(null); }
-  });
-  return idbP;
+/* ---------- arquivos anexados (Supabase Storage, bucket privado) ---------- */
+var BUCKET='materials', memFiles={};
+var MIMES={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',ppt:'application/vnd.ms-powerpoint',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',txt:'text/plain',csv:'text/csv',zip:'application/zip'};
+function mimeFor(file){
+  var ext=((file&&file.name||'').split('.').pop()||'').toLowerCase(), t=(file&&file.type)||'', k;
+  for(k in MIMES) if(MIMES[k]===t) return t;
+  return MIMES[ext]||'';
 }
-function idbTx(mode,fn){
-  return idbOpen().then(function(db){
-    if(!db) return {ok:false};
-    return new Promise(function(res){
-      try{
-        var tx=db.transaction('files',mode), st=tx.objectStore('files'), req=fn(st), out=null;
-        if(req) req.onsuccess=function(){ out=req.result; };
-        tx.oncomplete=function(){ res({ok:true,value:out}); };
-        tx.onerror=function(){ res({ok:false}); };
-        tx.onabort=function(){ res({ok:false}); };
-      }catch(e){ res({ok:false}); }
-    });
-  });
+function safeName(n){ n=String(n||'arquivo').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^\.+/,'').slice(-100); return n||'arquivo'; }
+function putFile(mid,file){
+  if(S.demo){ memFiles[mid]=file; return Promise.resolve({path:'demo/'+mid}); }
+  var path=S.user.id+'/'+mid+'/'+Date.now().toString(36)+'-'+safeName(file.name);
+  return SB.storage.from(BUCKET).upload(path,file,{contentType:mimeFor(file)||'application/octet-stream',cacheControl:'3600',upsert:false}).then(function(r){ if(r.error) throw r.error; return {path:path}; });
 }
-function putFile(mid,blob){ var k=fileKey(mid); memFiles[k]=blob; return idbTx('readwrite',function(st){ return st.put(blob,k); }).then(function(r){ return r.ok; }); }
-function getFile(mid){
-  var k=fileKey(mid); if(memFiles[k]) return Promise.resolve(memFiles[k]);
-  return idbTx('readonly',function(st){ return st.get(k); }).then(function(r){ return r.ok&&r.value?r.value:null; });
+function getFile(m){
+  if(S.demo) return Promise.resolve(memFiles[m.id]||null);
+  if(!m.file||!m.file.path) return Promise.resolve(null);
+  return SB.storage.from(BUCKET).download(m.file.path).then(function(r){ return r.error?null:r.data; },function(){ return null; });
 }
-function delFile(mid){ var k=fileKey(mid); delete memFiles[k]; return idbTx('readwrite',function(st){ return st.delete(k); }); }
+function delFiles(paths){
+  paths=(paths||[]).filter(Boolean);
+  if(S.demo||!paths.length) return Promise.resolve();
+  return SB.storage.from(BUCKET).remove(paths).then(function(){},function(){});
+}
 function fileKind(f){
   var t=(f&&f.type)||'', n=((f&&f.name)||'').toLowerCase();
-  if(/^image\//.test(t)||/\.(png|jpe?g|gif|webp|bmp|svg)$/.test(n)) return 'image';
+  if(/^image\//.test(t)||/\.(png|jpe?g|gif|webp|bmp)$/.test(n)) return 'image';
   if(t==='application/pdf'||/\.pdf$/.test(n)) return 'pdf';
   return 'other';
 }
 function blobBuf(b){
   if(b.arrayBuffer) return b.arrayBuffer();
   return new Promise(function(res,rej){ var r=new FileReader(); r.onload=function(){ res(r.result); }; r.onerror=function(){ rej(r.error); }; r.readAsArrayBuffer(b); });
+}
+
+/* ---------- banco de dados: conversão app <-> tabelas ---------- */
+function created(r){ var t=Date.parse(r.created_at); return isNaN(t)?Date.now():t; }
+var MAP={
+  formations:{
+    from:function(r){ return {id:r.id,name:r.name,kind:r.kind,period:r.period,created:created(r)}; },
+    to:function(o){ return {name:o.name,kind:o.kind,period:o.period}; }},
+  subjects:{
+    from:function(r){ return {id:r.id,formationId:r.formation_id,name:r.name,period:r.period,desc:r.description||'',created:created(r)}; },
+    to:function(o){ return {formation_id:o.formationId,name:o.name,period:o.period,description:o.desc||''}; }},
+  materials:{
+    from:function(r){ return {id:r.id,subjectId:r.subject_id,title:r.title,type:r.type,desc:r.description||'',url:r.url||'',remind:r.remind||'',done:!!r.done,created:created(r),
+      file:r.file_path?{path:r.file_path,name:r.file_name||'arquivo',size:+r.file_size||0,type:r.file_type||''}:null}; },
+    to:function(o){ return {subject_id:o.subjectId,title:o.title,type:o.type,description:o.desc||'',url:o.url||'',remind:o.remind||null,done:!!o.done,
+      file_path:o.file?o.file.path:null,file_name:o.file?o.file.name:null,file_size:o.file?o.file.size:null,file_type:o.file?(o.file.type||null):null}; }},
+  summaries:{
+    from:function(r){ return {id:r.id,subjectId:r.subject_id||'',title:r.title,text:r.body,created:created(r)}; },
+    to:function(o){ return {subject_id:o.subjectId||null,title:o.title,body:o.text}; }},
+  flashcards:{
+    from:function(r){ return {id:r.id,subjectId:r.subject_id||'',front:r.front,back:r.back,known:!!r.known,created:created(r)}; },
+    to:function(o){ return {subject_id:o.subjectId||null,front:o.front,back:o.back,known:!!o.known}; }},
+  questions:{
+    from:function(r){ return {id:r.id,subjectId:r.subject_id||'',text:r.text,options:r.options||[],correct:r.correct,created:created(r)}; },
+    to:function(o){ return {subject_id:o.subjectId||null,text:o.text,options:o.options,correct:o.correct}; }}
+};
+function chk(r){ if(r&&r.error) throw r.error; return r; }
+var API={
+  save:function(t,o){
+    if(S.demo) return Promise.resolve();
+    var row=MAP[t].to(o); row.id=o.id; row.user_id=S.user.id;
+    return SB.from(t).upsert(row).then(chk);
+  },
+  patch:function(t,id,fields){ if(S.demo) return Promise.resolve(); return SB.from(t).update(fields).eq('id',id).then(chk); },
+  remove:function(t,id){ if(S.demo) return Promise.resolve(); return SB.from(t).delete().eq('id',id).then(chk); }
+};
+function fetchAll(t){
+  var out=[], from=0, step=1000;
+  function page(){
+    return SB.from(t).select('*').order('created_at',{ascending:true}).order('id',{ascending:true}).range(from,from+step-1).then(function(r){
+      chk(r); out=out.concat(r.data||[]);
+      if((r.data||[]).length===step){ from+=step; return page(); }
+      return out;
+    });
+  }
+  return page();
+}
+function loadAll(){
+  var tb=['formations','subjects','materials','summaries','flashcards','questions'];
+  return Promise.all(tb.map(fetchAll)).then(function(res){ var d=emptyData(); tb.forEach(function(t,i){ d[t]=res[i].map(MAP[t].from); }); return d; });
 }
 
 /* PDF de exemplo, gerado no navegador, usado só na conta de demonstração */
@@ -194,7 +233,7 @@ function seedData(){
   var t=t0;
   function mt(s,title,type,desc,o){ o=o||{}; d.materials.push({id:uid(),subjectId:s,title:title,type:type,desc:desc||'',url:o.url||'',file:o.file||null,remind:o.remind||'',done:!!o.done,created:t--}); }
   mt(gq,'Slides – Introdução ao ciclo DMAIC','slides','Definir, Medir, Analisar, Melhorar e Controlar, com exemplos.',{done:true});
-  mt(gq,'Apostila de exemplo – DMAIC (PDF)','pdf','PDF gerado pelo protótipo para você testar a visualização.',{file:{name:'exemplo-dmaic.pdf',size:samplePdfText().length,type:'application/pdf',stored:true}});
+  mt(gq,'Apostila de exemplo – DMAIC (PDF)','pdf','PDF gerado pela plataforma para você testar a visualização.',{file:{name:'exemplo-dmaic.pdf',size:samplePdfText().length,type:'application/pdf',stored:true}});
   mt(gq,'Lista 1 – Pareto e Ishikawa','exercicios','Exercícios 1 a 8. Entregar na próxima aula.',{remind:addDays(3)});
   mt(gq,'ISO 9001 – visão geral','link','Página de referência sobre a norma.',{url:'https://www.iso.org/iso-9001-quality-management.html'});
   mt(gq,'Anotações – ferramentas da qualidade','notas','Folha de verificação, histograma, diagrama de dispersão.');
@@ -223,14 +262,16 @@ function toast(msg,bad){
   var el=document.createElement('div'); el.className='toast'+(bad?' bad':''); el.textContent=msg;
   $('#toast').appendChild(el); setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); },4200);
 }
+var lastFocus=null;
 function openModal(title,body,wide){
-  S.viewId=null;
+  S.viewId=null; if(!$('#modal .modal')) lastFocus=document.activeElement;
   $('#modal').innerHTML='<div class="overlay" data-act="closeBg"><div class="modal'+(wide?' wide':'')+'" role="dialog" aria-modal="true" aria-labelledby="mt"><div class="mh"><h2 id="mt">'+esc(title)+'</h2><button type="button" class="icon-btn" data-act="closeModal" aria-label="Fechar">'+ic('x')+'</button></div>'+body+'</div></div>';
   var f=$('#modal input:not([type=hidden]):not([type=file]),#modal textarea,#modal select'); if(f) f.focus();
 }
 function closeModal(){
   $('#modal').innerHTML=''; pendingConfirm=null; S.viewId=null;
   curUrls.forEach(function(u){ try{ URL.revokeObjectURL(u); }catch(e){} }); curUrls=[];
+  if(lastFocus&&lastFocus.isConnected&&lastFocus.focus){ try{ lastFocus.focus(); }catch(e){} } lastFocus=null;
 }
 function confirmBox(title,msg,yes){
   pendingConfirm=yes;
@@ -249,14 +290,16 @@ function setErrors(form,errs){
 function formAlert(form,msg){ var a=form.querySelector('.form-alert'); if(!a) return; a.textContent=msg||''; a.hidden=!msg; }
 
 /* ---------- telas públicas ---------- */
-function persistWarn(){ return persistent?'':'<div class="alert warn" role="alert">O armazenamento do navegador não está disponível aqui. Os dados valem só enquanto esta página estiver aberta.</div>'; }
+function legalLinks(){ return '<button type="button" class="linkbtn plain" data-act="privacy">Política de privacidade</button> · <button type="button" class="linkbtn plain" data-act="terms">Termos de uso</button>'; }
+
+function viewBoot(){ return '<div class="boot" role="status" aria-live="polite"><div class="spin" aria-hidden="true"></div><p class="muted">Carregando…</p></div>'; }
 
 function viewLanding(){
   return '<div class="wrap"><header class="top">'+logo('home')+'<div class="actions"><button type="button" class="btn" data-act="toLogin">Entrar</button><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button></div></header>'+
   '<main><section class="hero"><div><span class="eyebrow">Para estudantes universitários e de cursos técnicos</span><h1>Todos os seus materiais de estudo em um só lugar.</h1>'+
   '<p class="lead">O OrganizaAí reúne PDFs, slides, anotações, exercícios e links por formação, disciplina e período. Você cadastra uma vez e encontra em segundos, sem procurar em pastas, grupos de conversa e e-mails.</p>'+
   '<div class="cta"><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button><button type="button" class="btn" data-act="toLogin">Entrar</button></div>'+
-  '<p class="cta-sub">Só quer dar uma olhada? <button type="button" class="linkbtn" data-act="demo">Abrir conta de demonstração</button></p></div>'+
+  '<p class="cta-sub">Só quer dar uma olhada? <button type="button" class="linkbtn" data-act="demo">Explorar com dados de exemplo</button> <span class="hint">(sem cadastro, nada é salvo)</span></p></div>'+
   '<div class="mock" aria-hidden="true"><div class="bar">'+ic('search',16)+'<span>Buscar por material ou disciplina</span></div>'+
   '<div class="row"><div class="ava a">G</div><div><div class="t">Gestão da Qualidade</div><div class="s">4 materiais · 6º período</div></div><span class="chip green">1 estudado</span></div>'+
   '<div class="row"><div class="ava b">P</div><div><div class="t">Pesquisa Operacional I</div><div class="s">2 materiais · 6º período</div></div><span class="chip amber">Lembrete</span></div>'+
@@ -264,13 +307,20 @@ function viewLanding(){
   '<section class="three"><div class="card"><h3>Centralize</h3><p>Cada material fica dentro da sua disciplina, e cada disciplina dentro da sua formação, com título, tipo e descrição no mesmo padrão.</p></div>'+
   '<div class="card"><h3>Encontre rápido</h3><p>A busca filtra pelo nome do material ou da disciplina, sem depender da memória de onde você salvou.</p></div>'+
   '<div class="card"><h3>Acompanhe</h3><p>Marque o que já estudou, veja o progresso por disciplina e receba lembretes de revisão.</p></div></section></main>'+
-  '<footer class="foot">Protótipo acadêmico. As contas, os dados e os arquivos anexados ficam salvos apenas neste navegador.'+(persistent?'':' O armazenamento do navegador está indisponível: os dados somem ao fechar a página.')+'</footer></div>';
+  '<footer class="foot"><span>Projeto acadêmico de Engenharia de Produção (Gestão da Qualidade, DMAIC). Seus dados ficam na sua conta e só você os vê.</span><span>'+legalLinks()+'</span></footer></div>';
 }
 
-function authNote(){ return '<div class="alert warn"><strong>Protótipo.</strong> A conta fica salva só neste navegador e a senha é guardada como hash (PBKDF2). Isso demonstra o fluxo, mas não substitui uma autenticação de servidor. Não use uma senha que você usa em outros lugares.</div>'; }
+function authNote(){ return '<p class="hint authnote">'+ic('shield',14)+' Conexão protegida. Sua senha é guardada com criptografia pelo serviço de autenticação e nunca fica visível para a equipe.</p>'; }
+function pwHint(){ return 'Mínimo de 8 caracteres, com letras e números.'; }
+function pwErr(pw){
+  if(pw.length<8) return 'A senha precisa ter pelo menos 8 caracteres.';
+  if(!/[A-Za-z]/.test(pw)||!/[0-9]/.test(pw)) return 'Misture letras e números na senha.';
+  return '';
+}
+function svcWarn(){ return SB?'':'<div class="alert bad" role="alert">O servidor não está configurado neste ambiente. Cadastro e login não funcionam, mas você ainda pode explorar a demonstração.</div>'; }
 
 function viewRegister(){
-  var r=S.reg||{username:'',email:'',pw:'',pw2:''};
+  var r=S.reg||{username:'',email:'',pw:'',pw2:'',terms:false};
   if(S.regStep===2){
     return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Sua formação</h1><p class="muted">Conte o que você estuda. Você poderá adicionar outras formações depois, em Minhas Formações.</p></div>'+
     '<form class="card" data-form="register2" novalidate><div class="stepind"><span class="chip blue">Etapa 2 de 2</span><span class="muted">Formação acadêmica</span></div><div class="alert bad form-alert" role="alert" hidden></div>'+
@@ -280,48 +330,85 @@ function viewRegister(){
     '<p class="hint">A conta começa sem disciplinas. Você cadastra as suas depois.</p>'+
     '<div class="actions" style="justify-content:space-between"><button type="button" class="btn" data-act="regBack">Voltar</button><button class="btn btn-primary" type="submit">Criar conta</button></div></form></main></div>';
   }
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Criar conta</h1><p class="muted">Leva menos de um minuto.</p></div>'+persistWarn()+
+  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Criar conta</h1><p class="muted">Leva menos de um minuto.</p></div>'+svcWarn()+
   '<form class="card" data-form="register" novalidate><div class="stepind"><span class="chip blue">Etapa 1 de 2</span><span class="muted">Dados de acesso</span></div><div class="alert bad form-alert" role="alert" hidden></div>'+
-  '<div class="field"><label for="username">Nome de usuário</label><input class="input" id="username" name="username" autocomplete="username" maxlength="20" value="'+esc(r.username)+'"><p class="hint">3 a 20 caracteres: letras, números, ponto ou sublinhado.</p><p class="err" data-err="username" hidden></p></div>'+
+  '<div class="field"><label for="username">Nome de usuário</label><input class="input" id="username" name="username" autocomplete="username" maxlength="20" autocapitalize="none" spellcheck="false" value="'+esc(r.username)+'"><p class="hint">3 a 20 caracteres: letras, números, ponto ou sublinhado.</p><p class="err" data-err="username" hidden></p></div>'+
   '<div class="field"><label for="email">E-mail</label><input class="input" id="email" name="email" type="email" autocomplete="email" value="'+esc(r.email)+'"><p class="err" data-err="email" hidden></p></div>'+
-  '<div class="field"><label for="password">Senha</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" value="'+esc(r.pw)+'"><p class="hint">Mínimo de 8 caracteres, com letras e números.</p><p class="err" data-err="password" hidden></p></div>'+
+  '<div class="field"><label for="password">Senha</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" value="'+esc(r.pw)+'"><p class="hint">'+pwHint()+'</p><p class="err" data-err="password" hidden></p></div>'+
   '<div class="field"><label for="confirm">Confirmar senha</label><input class="input" id="confirm" name="confirm" type="password" autocomplete="new-password" value="'+esc(r.pw2)+'"><p class="err" data-err="confirm" hidden></p></div>'+
   '<label class="check"><input type="checkbox" data-act="togglepw"> Mostrar senhas</label>'+
+  '<div class="field"><label class="check terms"><input type="checkbox" name="terms"'+(r.terms?' checked':'')+'> <span>Li e aceito os <button type="button" class="linkbtn" data-act="terms">Termos de uso</button> e a <button type="button" class="linkbtn" data-act="privacy">Política de privacidade</button>.</span></label><p class="err" data-err="terms" hidden></p></div>'+
   '<button class="btn btn-primary" type="submit">Continuar</button>'+
   '<p class="muted" style="text-align:center">Já tem conta? <button type="button" class="linkbtn" data-act="toLogin">Entrar</button></p></form>'+authNote()+'</main></div>';
 }
 
 function viewLogin(){
   var fl=S.flash?'<div class="alert '+(S.flash.type==='ok'?'ok':'bad')+'" role="status">'+esc(S.flash.msg)+'</div>':'';
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Entrar</h1><p class="muted">Acesse seus materiais e disciplinas.</p></div>'+fl+persistWarn()+
+  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Entrar</h1><p class="muted">Acesse seus materiais e disciplinas.</p></div>'+fl+svcWarn()+
   '<form class="card" data-form="login" novalidate><div class="alert bad form-alert" role="alert" hidden></div>'+
-  '<div class="field"><label for="ident">E-mail ou nome de usuário</label><input class="input" id="ident" name="ident" autocomplete="username" value="'+esc(S.prefill)+'"><p class="err" data-err="ident" hidden></p></div>'+
+  '<div class="field"><label for="ident">E-mail ou nome de usuário</label><input class="input" id="ident" name="ident" autocomplete="username" autocapitalize="none" spellcheck="false" value="'+esc(S.prefill)+'"><p class="err" data-err="ident" hidden></p></div>'+
   '<div class="field"><label for="password">Senha</label><input class="input" id="password" name="password" type="password" autocomplete="current-password"><p class="err" data-err="password" hidden></p></div>'+
-  '<label class="check"><input type="checkbox" data-act="togglepw"> Mostrar senha</label>'+
+  '<div class="rowsplit"><label class="check"><input type="checkbox" data-act="togglepw"> Mostrar senha</label><button type="button" class="linkbtn" data-act="toForgot">Esqueci minha senha</button></div>'+
   '<button class="btn btn-primary" type="submit">Entrar</button>'+
   '<p class="muted" style="text-align:center">Ainda não tem conta? <button type="button" class="linkbtn" data-act="toRegister">Criar conta</button></p></form>'+
-  '<div class="card" style="padding:16px"><p class="lbl">Conta de demonstração</p><p class="hint" style="margin:4px 0 12px">Usuário <code>estudante.demo</code> e senha <code>Demo@1234</code>, com dados fictícios em duas formações.</p><button type="button" class="btn btn-sm" data-act="demo">Entrar com a conta de demonstração</button></div>'+authNote()+'</main></div>';
+  '<div class="card demo-card"><p class="lbl">Só quer conhecer?</p><p class="hint" style="margin:4px 0 12px">Explore a plataforma com dados fictícios. Nada é salvo e não precisa de cadastro.</p><button type="button" class="btn btn-sm" data-act="demo">Explorar com dados de exemplo</button></div>'+authNote()+'</main></div>';
+}
+
+function viewForgot(){
+  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Recuperar senha</h1><p class="muted">Informe o e-mail da sua conta. Enviaremos um link para criar uma nova senha.</p></div>'+
+  '<form class="card" data-form="forgot" novalidate><div class="alert bad form-alert" role="alert" hidden></div><div class="alert ok form-ok" role="status" hidden></div>'+
+  '<div class="field"><label for="femail">E-mail</label><input class="input" id="femail" name="email" type="email" autocomplete="email"><p class="err" data-err="email" hidden></p></div>'+
+  '<button class="btn btn-primary" type="submit">Enviar link</button>'+
+  '<p class="muted" style="text-align:center"><button type="button" class="linkbtn" data-act="toLogin">Voltar para entrar</button></p></form></main></div>';
+}
+
+function viewRecover(){
+  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Nova senha</h1><p class="muted">Escolha uma nova senha para a sua conta.</p></div>'+
+  '<form class="card" data-form="recover" novalidate><div class="alert bad form-alert" role="alert" hidden></div>'+
+  '<div class="field"><label for="password">Nova senha</label><input class="input" id="password" name="password" type="password" autocomplete="new-password"><p class="hint">'+pwHint()+'</p><p class="err" data-err="password" hidden></p></div>'+
+  '<div class="field"><label for="confirm">Confirmar nova senha</label><input class="input" id="confirm" name="confirm" type="password" autocomplete="new-password"><p class="err" data-err="confirm" hidden></p></div>'+
+  '<label class="check"><input type="checkbox" data-act="togglepw"> Mostrar senhas</label>'+
+  '<button class="btn btn-primary" type="submit">Salvar nova senha</button></form></main></div>';
+}
+
+/* textos legais (resumo em linguagem simples; revise com o responsável jurídico antes de operar em produção) */
+function legalPrivacy(){
+  var c=CFG.contact?'<p><strong>Contato do responsável:</strong> '+esc(CFG.contact)+'</p>':'';
+  return '<div class="legal"><p>O OrganizaAí é um projeto acadêmico. Esta política explica, de forma simples, quais dados são tratados e quais são os seus direitos (Lei nº 13.709/2018, a LGPD).</p>'+
+  '<h3>Dados que tratamos</h3><ul><li><strong>Conta:</strong> nome de usuário, e-mail e senha (guardada com criptografia pelo serviço de autenticação).</li><li><strong>Conteúdo que você cadastra:</strong> formações, disciplinas, materiais (inclusive arquivos anexados), resumos, flashcards e questões.</li><li><strong>Técnicos:</strong> registros mínimos de acesso e segurança mantidos pela infraestrutura.</li></ul>'+
+  '<h3>Para que usamos</h3><p>Apenas para fornecer a plataforma: criar sua conta, entrar, guardar e exibir o seu conteúdo e enviar e-mails de confirmação e de recuperação de senha. Não vendemos nem compartilhamos seus dados para publicidade e não usamos seu conteúdo para treinar modelos.</p>'+
+  '<h3>Base legal</h3><p>Execução do serviço que você solicitou ao criar a conta (art. 7º, V) e o seu consentimento ao aceitar estes termos (art. 7º, I).</p>'+
+  '<h3>Onde ficam os dados</h3><p>Em banco de dados e armazenamento de arquivos de um provedor de nuvem (Supabase). Cada conta só acessa as próprias informações, com regras de segurança aplicadas no banco. Os arquivos ficam em área privada.</p>'+
+  '<h3>Por quanto tempo</h3><p>Enquanto a sua conta existir. Ao excluir a conta, os dados e os arquivos são apagados.</p>'+
+  '<h3>Seus direitos</h3><p>Você pode, na página <strong>Minha conta</strong>: exportar uma cópia dos seus dados e excluir a sua conta. Também pode pedir acesso, correção ou informações sobre o tratamento pelo contato abaixo.</p>'+c+
+  '<p class="hint">Não cadastre dados pessoais sensíveis de terceiros no conteúdo dos seus materiais.</p></div>';
+}
+function legalTerms(){
+  return '<div class="legal"><p>Ao criar uma conta, você concorda com estes termos.</p>'+
+  '<h3>Uso permitido</h3><p>O OrganizaAí serve para organizar materiais de estudo. Você é responsável pelo que anexa e deve ter o direito de usar esses materiais. Não envie conteúdo ilegal, ofensivo ou que viole direitos autorais de terceiros.</p>'+
+  '<h3>Sua conta</h3><p>Mantenha a senha em segurança e não a compartilhe. Você pode excluir a conta a qualquer momento em Minha conta.</p>'+
+  '<h3>Limites</h3><p>Cada arquivo pode ter até 25 MB. Podemos limitar ou remover contas e conteúdos que abusem do serviço.</p>'+
+  '<h3>Projeto acadêmico</h3><p>Esta é uma plataforma desenvolvida em contexto acadêmico, oferecida sem garantia de disponibilidade contínua. Guarde cópias de materiais importantes.</p></div>';
 }
 
 /* ---------- aplicação ---------- */
 var NAV=[['dashboard','Painel','home','Principal'],['formations','Minhas Formações','cap'],['subjects','Minhas Disciplinas','folder'],['materials','Materiais','file'],
-  ['summaries','Resumos','note','Complementares'],['flashcards','Flashcards','cards'],['review','Revisão','quiz'],['guide','Orientações','book','Ajuda']];
-var TITLES={dashboard:'Painel',formations:'Minhas Formações',subjects:'Minhas Disciplinas',subject:'Disciplina',materials:'Materiais',summaries:'Resumos',flashcards:'Flashcards',review:'Revisão',guide:'Orientações'};
+  ['summaries','Resumos','note','Complementares'],['flashcards','Flashcards','cards'],['review','Revisão','quiz'],['guide','Orientações','book','Ajuda'],['account','Minha conta','user']];
+var TITLES={dashboard:'Painel',formations:'Minhas Formações',subjects:'Minhas Disciplinas',subject:'Disciplina',materials:'Materiais',summaries:'Resumos',flashcards:'Flashcards',review:'Revisão',guide:'Orientações',account:'Minha conta'};
 
 function viewApp(){
   if(S.formationId&&!fm(S.formationId)) S.formationId='';
   var nav='', i, n, active=S.page==='subject'?'subjects':S.page;
   for(i=0;i<NAV.length;i++){ n=NAV[i]; if(n[3]) nav+='<div class="nav-label">'+n[3]+'</div>'; nav+='<button type="button" class="nav'+(n[0]===active?' on':'')+'" data-act="go" data-page="'+n[0]+'"'+(n[0]===active?' aria-current="page"':'')+'>'+ic(n[2])+'<span>'+n[1]+'</span></button>'; }
   var scope='';
-  if(S.data.formations.length>1&&S.page!=='formations'&&S.page!=='guide'){
+  if(S.data.formations.length>1&&S.page!=='formations'&&S.page!=='guide'&&S.page!=='account'){
     scope='<div class="scopebar"><label for="scope">Formação</label><select class="input" id="scope"><option value="">Todas as formações</option>'+S.data.formations.map(function(f){ return '<option value="'+f.id+'"'+(S.formationId===f.id?' selected':'')+'>'+esc(f.name)+' · '+kindLabel(f.kind)+'</option>'; }).join('')+'</select></div>';
   }
-  var mig='';
-  if(S.data.migrated) mig='<div class="alert info" role="status"><div class="alert-row"><span><strong>Sua conta foi atualizada.</strong> Suas disciplinas e materiais foram mantidos e reunidos na formação “Formação principal”. Edite o nome e o período em Minhas Formações. Uma cópia dos dados antigos foi guardada neste navegador.</span><button type="button" class="btn btn-sm" data-act="dismissMig">Entendi</button></div></div>';
+  var demo=S.demo?'<div class="alert info demo-bar" role="status"><div class="alert-row"><span><strong>Modo demonstração.</strong> Os dados são fictícios e nada é salvo: ao sair ou recarregar, tudo volta ao início.</span><button type="button" class="btn btn-sm btn-primary" data-act="toRegister">Criar conta</button></div></div>':'';
   return '<div class="shell"><aside class="side'+(S.nav?' open':'')+'" id="side" aria-label="Menu principal">'+logo('dash')+nav+
   '<div class="userbox"><div class="who"><span class="ava a" style="width:34px;height:34px;flex:none">'+esc(S.user.username.charAt(0).toUpperCase())+'</span><span>'+esc(S.user.username)+'</span></div><button type="button" class="btn btn-sm" data-act="logout">'+ic('logout',16)+' Sair</button></div></aside>'+
   '<div class="scrim'+(S.nav?' open':'')+'" data-act="closeNav"></div>'+
-  '<div class="main"><div class="bar-app"><button type="button" class="icon-btn" data-act="openNav" aria-label="Abrir menu">'+ic('menu',22)+'</button><span class="ttl">'+TITLES[S.page]+'</span></div>'+persistWarn()+mig+scope+'<div id="content">'+pageHtml()+'</div></div></div>';
+  '<div class="main"><div class="bar-app"><button type="button" class="icon-btn" data-act="openNav" aria-label="Abrir menu">'+ic('menu',22)+'</button><span class="ttl">'+TITLES[S.page]+'</span></div>'+demo+scope+'<div id="content">'+pageHtml()+'</div></div></div>';
 }
 
 function pageHtml(){
@@ -335,6 +422,7 @@ function pageHtml(){
     case 'flashcards': return pgFlashcards();
     case 'review': return pgReview();
     case 'guide': return pgGuide();
+    case 'account': return pgAccount();
   }
   return '';
 }
@@ -543,19 +631,19 @@ function openViewer(m){
   openModal(m.title,meta+'<div id="vbody" class="viewer">'+(m.file?'<p class="muted">Carregando arquivo…</p>':'')+'</div>'+urlBlock+desc+'<div class="foot3"><button type="button" class="btn" data-act="editMaterial" data-id="'+m.id+'">'+ic('edit',16)+' Editar</button><button type="button" class="btn btn-primary" data-act="closeModal">Fechar</button></div>',true);
   S.viewId=m.id;
   if(!m.file) return;
-  getFile(m.id).then(function(blob){
+  getFile(m).then(function(blob){
     var body=$('#vbody'); if(!body||S.viewId!==m.id) return;
     if(!blob){
-      body.innerHTML='<div class="alert warn">O arquivo <strong>'+esc(m.file.name)+'</strong> ('+fmtSize(m.file.size)+') está registrado, mas o conteúdo não está disponível neste navegador. Isso acontece com dados de exemplo, com arquivos anexados em outro navegador ou aparelho e depois de limpar os dados do site. Edite o material e anexe o arquivo de novo para visualizá-lo.</div>';
+      body.innerHTML=S.demo?'<div class="alert warn">Este é só um registro de exemplo: o arquivo <strong>'+esc(m.file.name)+'</strong> não existe de verdade. Na conta real, você anexa o seu arquivo e visualiza aqui.</div>':'<div class="alert warn">Não foi possível carregar o arquivo <strong>'+esc(m.file.name)+'</strong> agora. Verifique sua conexão e tente de novo. Se o problema continuar, edite o material e anexe o arquivo outra vez.</div>';
       return;
     }
     var url=URL.createObjectURL(blob); curUrls.push(url);
     var kind=fileKind(m.file);
     var openTab='<div><a class="btn btn-sm" href="'+esc(url)+'" target="_blank" rel="noopener">Abrir em outra aba</a></div>';
-    var note='<p class="hint">'+(m.file.stored===false?'Este arquivo não pôde ser guardado de forma permanente: ele some ao recarregar a página. ':'')+'O arquivo fica salvo apenas neste navegador, não em nuvem. Ele não aparece em outros dispositivos e pode ser perdido se você limpar os dados do site.</p>';
+    var note='<p class="hint">'+(S.demo?'Na demonstração o arquivo existe só nesta página. ':'')+'Seu arquivo fica guardado com segurança na sua conta e só você tem acesso.</p>';
     if(kind==='image') body.innerHTML='<img src="'+esc(url)+'" alt="'+esc(m.title)+'">'+openTab+note;
     else if(kind==='pdf'){ body.innerHTML='<div class="pdfwrap" id="pdfwrap"><p class="muted">Carregando PDF…</p></div>'+openTab+note; renderPdf(blob,$('#pdfwrap')); }
-    else body.innerHTML='<div class="alert warn">Este tipo de arquivo ('+esc(m.file.name)+') não tem pré-visualização no protótipo.</div>'+openTab+note;
+    else body.innerHTML='<div class="alert warn">Este tipo de arquivo ('+esc(m.file.name)+') não tem pré-visualização aqui. Use “Abrir em outra aba” para baixar.</div>'+openTab+note;
   });
 }
 
@@ -577,7 +665,7 @@ function pgFlashcards(){
   var list=d.flashcards.filter(function(c){ return inScopeItem(c)&&(!S.fcSubject||c.subjectId===S.fcSubject); });
   var known=list.filter(function(c){ return c.known; }).length;
   var out=head('Flashcards','Crie cartões e revise virando um por vez.','<button type="button" class="btn" data-act="newCard">'+ic('plus',16)+' Novo flashcard</button><button type="button" class="btn btn-primary" data-act="startStudy"'+(list.length?'':' disabled')+'>Estudar</button>');
-  out+='<div class="alert warn">Os cartões são criados por você. O protótipo não gera flashcards com inteligência artificial.</div>';
+  out+='<div class="alert warn">Os cartões são criados por você. A plataforma não gera flashcards com inteligência artificial.</div>';
   out+='<div class="toolbar" style="grid-template-columns:minmax(0,1fr) auto;align-items:center"><div class="field"><label class="sr" for="fcSubject">Disciplina</label><select class="input" id="fcSubject" data-change="fcFilter"><option value="">Todas as disciplinas</option>'+subjOptions(S.fcSubject,false,'',scopedSubjects())+'</select></div><span class="chip green tnum">'+known+' de '+list.length+' dominados</span></div>';
   if(!list.length) return out+emptyBox('<strong>Nenhum flashcard por aqui.</strong>','<button type="button" class="btn btn-primary" data-act="newCard">'+ic('plus',16)+' Novo flashcard</button>');
   out+='<div class="list">'+list.map(function(c){
@@ -604,7 +692,7 @@ function pgReview(){
   if(S.quiz) return quizView();
   var list=d.questions.filter(function(q){ return inScopeItem(q)&&(!S.qzSubject||q.subjectId===S.qzSubject); });
   var out=head('Revisão','Questões de múltipla escolha para testar o que você estudou.','<button type="button" class="btn" data-act="newQuestion">'+ic('plus',16)+' Nova questão</button><button type="button" class="btn btn-primary" data-act="startQuiz"'+(list.length?'':' disabled')+'>Iniciar revisão</button>');
-  out+='<div class="alert warn">As questões são cadastradas por você. O protótipo não gera questões com inteligência artificial.</div>';
+  out+='<div class="alert warn">As questões são cadastradas por você. A plataforma não gera questões com inteligência artificial.</div>';
   out+='<div class="field" style="max-width:360px"><label class="sr" for="qzSubject">Disciplina</label><select class="input" id="qzSubject" data-change="qzFilter"><option value="">Todas as disciplinas</option>'+subjOptions(S.qzSubject,false,'',scopedSubjects())+'</select></div>';
   if(!list.length) return out+emptyBox('<strong>Nenhuma questão cadastrada.</strong>','<button type="button" class="btn btn-primary" data-act="newQuestion">'+ic('plus',16)+' Nova questão</button>');
   out+='<div class="list">'+list.map(function(q){
@@ -640,7 +728,25 @@ function pgGuide(){
   '<tr><td>Tempo perdido procurando o arquivo</td><td>Pesquisa por material ou disciplina, com filtros</td></tr>'+
   '<tr><td>Nomes e formatos diferentes a cada semestre</td><td>Tipos fixos e padrão de títulos sugerido</td></tr>'+
   '<tr><td>Revisões esquecidas</td><td>Marcação de estudado, progresso e lembretes</td></tr></tbody></table></div></div>'+
-  '<div class="card"><h2>Sobre este protótipo</h2><p class="muted">Contas e dados ficam salvos só neste navegador, separados por usuário. Arquivos anexados também ficam apenas neste navegador (no armazenamento interno dele), não em nuvem: não aparecem em outros dispositivos e podem ser perdidos se você limpar os dados do site. O limite por arquivo é de 25 MB. Flashcards, resumos e questões são todos criados manualmente.</p></div></div>';
+  '<div class="card"><h2>Seus dados e sua privacidade</h2><p class="muted">Tudo o que você cadastra fica salvo na sua conta e aparece em qualquer aparelho em que você entrar. Só você acessa o seu conteúdo, e os arquivos anexados ficam em área privada (limite de 25 MB por arquivo). Em Minha conta você pode alterar a senha, exportar seus dados e excluir a conta. Flashcards, resumos e questões são criados manualmente: a plataforma não usa inteligência artificial.</p></div></div>';
+}
+
+/* minha conta */
+function pgAccount(){
+  var d=S.data, u=S.user, out=head('Minha conta','Seus dados de acesso, privacidade e segurança.');
+  out+='<div class="guide"><div class="card"><h2>Dados de acesso</h2><dl class="kv"><div><dt>Nome de usuário</dt><dd>'+esc(u.username)+'</dd></div><div><dt>E-mail</dt><dd>'+(u.email?esc(u.email):'—')+'</dd></div><div><dt>Seu conteúdo</dt><dd>'+plural(d.formations.length,'formação','formações')+' · '+plural(d.subjects.length,'disciplina','disciplinas')+' · '+plural(d.materials.length,'material','materiais')+'</dd></div></dl></div>';
+  if(S.demo){
+    out+='<div class="card"><h2>Disponível com uma conta</h2><p class="muted">Alterar senha, exportar seus dados e excluir a conta ficam disponíveis depois de criar uma conta.</p><div style="margin-top:12px"><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button></div></div>';
+  } else {
+    out+='<div class="card"><h2>Alterar senha</h2><form class="form-grid" data-form="changepw" novalidate style="max-width:420px"><div class="alert bad form-alert" role="alert" hidden></div>'+
+      '<div class="field"><label for="npw">Nova senha</label><input class="input" id="npw" name="password" type="password" autocomplete="new-password"><p class="hint">'+pwHint()+'</p><p class="err" data-err="password" hidden></p></div>'+
+      '<div class="field"><label for="npw2">Confirmar nova senha</label><input class="input" id="npw2" name="confirm" type="password" autocomplete="new-password"><p class="err" data-err="confirm" hidden></p></div>'+
+      '<div><button type="submit" class="btn btn-primary">Alterar senha</button></div></form></div>';
+    out+='<div class="card"><h2>Seus dados e privacidade</h2><p class="muted" style="margin-bottom:12px">Você é dono do que cadastra. Pode levar uma cópia dos seus dados ou apagar tudo quando quiser.</p>'+
+      '<div class="actions"><button type="button" class="btn" data-act="exportData">'+ic('download',16)+' Exportar meus dados</button><button type="button" class="btn" data-act="privacy">Política de privacidade</button><button type="button" class="btn" data-act="terms">Termos de uso</button></div></div>'+
+      '<div class="card danger-zone"><h2>Excluir conta</h2><p class="muted" style="margin-bottom:12px">Apaga a conta e todo o conteúdo, inclusive os arquivos anexados. Não dá para desfazer.</p><button type="button" class="btn btn-danger" data-act="deleteAccount">'+ic('trash',16)+' Excluir minha conta</button></div>';
+  }
+  return out+'</div>';
 }
 
 /* ---------- formulários (modais) ---------- */
@@ -676,7 +782,7 @@ function openMaterialForm(m,sid){
   '<div class="field"><label for="mtype">Tipo</label><select class="input" id="mtype" name="type">'+types+'</select></div></div>'+
   '<div class="field"><label for="mdesc">Descrição (opcional)</label><textarea class="input" id="mdesc" name="desc" maxlength="500">'+esc(m?m.desc:'')+'</textarea></div>'+
   '<div class="field"><label for="murl">Link (obrigatório para o tipo Link)</label><input class="input" id="murl" name="url" type="url" placeholder="https://" value="'+esc(m?m.url:'')+'"><p class="err" data-err="url" hidden></p></div>'+
-  '<div class="field"><label for="mfile">Anexo (opcional)</label><input class="input" id="mfile" name="file" type="file">'+(m&&m.file?'<p class="hint">Anexo atual: '+esc(m.file.name)+' ('+fmtSize(m.file.size)+'). Escolher outro arquivo substitui o atual.</p><label class="check"><input type="checkbox" name="rmfile"> Remover anexo atual</label>':'')+'<p class="err" data-err="file" hidden></p><p class="hint">O arquivo fica salvo só neste navegador, não em nuvem. Não aparece em outros dispositivos e pode ser perdido se você limpar os dados do site. Limite de 25 MB. PDFs e imagens podem ser visualizados dentro da plataforma.</p></div>'+
+  '<div class="field"><label for="mfile">Anexo (opcional)</label><input class="input" id="mfile" name="file" type="file">'+(m&&m.file?'<p class="hint">Anexo atual: '+esc(m.file.name)+' ('+fmtSize(m.file.size)+'). Escolher outro arquivo substitui o atual.</p><label class="check"><input type="checkbox" name="rmfile"> Remover anexo atual</label>':'')+'<p class="err" data-err="file" hidden></p><p class="hint">O arquivo fica guardado com segurança na sua conta, em área privada. Limite de 25 MB. Aceitos: PDF, imagens, Word, PowerPoint, Excel, texto e ZIP. PDFs e imagens podem ser visualizados dentro da plataforma.'+(S.demo?' Na demonstração o arquivo não é salvo.':'')+'</p></div>'+
   '<div class="field"><label for="mremind">Lembrete de revisão (opcional)</label><input class="input" id="mremind" name="remind" type="date" value="'+esc(m?m.remind:'')+'"></div>'+
   '<div class="foot3"><button type="button" class="btn" data-act="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">'+(m?'Salvar':'Cadastrar')+'</button></div></form>');
 }
@@ -702,70 +808,97 @@ function openQuestionForm(q){
   '<div class="foot3"><button type="button" class="btn" data-act="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div></form>');
 }
 
-/* ---------- renderização ---------- */
+/* ---------- renderização e sessão ---------- */
 function render(){
   var r=$('#root');
-  if(S.view==='landing') r.innerHTML=viewLanding();
+  if(S.view==='boot') r.innerHTML=viewBoot();
+  else if(S.view==='landing') r.innerHTML=viewLanding();
   else if(S.view==='register') r.innerHTML=viewRegister();
   else if(S.view==='login') r.innerHTML=viewLogin();
+  else if(S.view==='forgot') r.innerHTML=viewForgot();
+  else if(S.view==='recover') r.innerHTML=viewRecover();
   else r.innerHTML=viewApp();
 }
 function refresh(){ var c=$('#content'); if(c) c.innerHTML=pageHtml(); }
+function refreshList(){ if(S.page==='materials') updateResults(); else refresh(); }
 function go(page,opts){
   S.page=page; S.nav=false; if(opts&&opts.sid) S.subjectId=opts.sid;
   if(page!=='flashcards') S.study=null;
   if(page!=='review') S.quiz=null;
   render(); window.scrollTo(0,0);
 }
-function enterApp(u){
-  var raw=load(KEY_DATA+u.id,null);
-  if(raw&&raw.v!==2&&((raw.subjects||[]).length||(raw.materials||[]).length||(raw.summaries||[]).length)&&load(KEY_BACKUP+u.id,null)===null) save(KEY_BACKUP+u.id,raw);
-  S.user={id:u.id,username:u.username,email:u.email};
-  S.data=normData(raw||emptyData());
-  save(KEY_DATA+u.id,S.data);
-  S.view='app'; S.page='dashboard'; S.formationId=''; S.q=''; S.fSubject=''; S.fType=''; S.fcSubject=''; S.qzSubject=''; S.study=null; S.quiz=null; S.flash=null; S.prefill=''; S.reg=null; S.regStep=1;
-  save(KEY_SESSION,u.id); render(); window.scrollTo(0,0);
+function resetUi(){ S.page='dashboard'; S.formationId=''; S.q=''; S.fSubject=''; S.fType=''; S.fcSubject=''; S.qzSubject=''; S.study=null; S.quiz=null; S.flash=null; S.prefill=''; S.reg=null; S.regStep=1; S.nav=false; S.subjectId=null; }
+function clearSession(){ closeModal(); S.user=null; S.data=null; S.demo=false; S.recover=false; memFiles={}; resetUi(); }
+function toView(v,flash){ clearSession(); S.view=v; S.flash=flash||null; render(); window.scrollTo(0,0); }
+
+/* abre a área logada com os dados do servidor */
+function bootSession(session){
+  var id=session.user.id;
+  return Promise.all([SB.from('profiles').select('username').eq('id',id).maybeSingle(),loadAll()]).then(function(res){
+    chk(res[0]);
+    S.demo=false; S.recover=false;
+    S.user={id:id,email:session.user.email||'',username:(res[0].data&&res[0].data.username)||String(session.user.email||'aluno').split('@')[0]};
+    S.data=normData(res[1]); resetUi(); S.view='app'; render(); window.scrollTo(0,0);
+  });
 }
+function sessionLost(){ toView('login',{type:'bad',msg:'Sua sessão expirou. Entre novamente.'}); }
+function oops(e){ if(expired(e)){ sessionLost(); return; } toast(errMsg(e),true); }
+
+/* envia um formulário ao servidor: bloqueia o botão, mostra erro no próprio formulário e só fecha se der certo */
+function submitForm(f,label,work){
+  var b=f.querySelector('[type=submit]'), old=b?b.textContent:'';
+  if(b){ b.disabled=true; b.textContent=label||'Salvando…'; }
+  formAlert(f,'');
+  return Promise.resolve().then(work).catch(function(e){
+    if(b&&b.isConnected){ b.disabled=false; b.textContent=old; }
+    if(expired(e)){ sessionLost(); return; }
+    formAlert(f,errMsg(e));
+  });
+}
+
 function cascadeDeleteSubjects(ids){
-  var set={}; ids.forEach(function(i){ set[i]=1; });
-  S.data.materials.forEach(function(m){ if(set[m.subjectId]&&m.file) delFile(m.id); });
+  var set={}, paths=[]; ids.forEach(function(i){ set[i]=1; });
+  S.data.materials.forEach(function(m){ if(set[m.subjectId]&&m.file&&m.file.path) paths.push(m.file.path); });
   S.data.materials=S.data.materials.filter(function(m){ return !set[m.subjectId]; });
   S.data.subjects=S.data.subjects.filter(function(s){ return !set[s.id]; });
   ['summaries','flashcards','questions'].forEach(function(k){ S.data[k].forEach(function(x){ if(set[x.subjectId]) x.subjectId=''; }); });
   if(set[S.fSubject]) S.fSubject=''; if(set[S.fcSubject]) S.fcSubject=''; if(set[S.qzSubject]) S.qzSubject='';
+  return paths;
+}
+function filePathsOfSubjects(ids){
+  var set={}, paths=[]; ids.forEach(function(i){ set[i]=1; });
+  S.data.materials.forEach(function(m){ if(set[m.subjectId]&&m.file&&m.file.path) paths.push(m.file.path); });
+  return paths;
 }
 
 /* ---------- ações ---------- */
 var A={
   home:function(){ S.view='landing'; S.reg=null; S.regStep=1; render(); },
   dash:function(){ go('dashboard'); },
-  toLogin:function(){ S.view='login'; S.flash=null; S.reg=null; S.regStep=1; render(); },
-  toRegister:function(){ S.view='register'; S.regStep=1; S.reg=null; render(); },
+  toLogin:function(){ if(S.demo||S.user){ clearSession(); } S.view='login'; S.flash=null; S.reg=null; S.regStep=1; render(); },
+  toRegister:function(){ if(S.demo||S.user){ clearSession(); } S.view='register'; S.regStep=1; S.reg=null; render(); },
+  toForgot:function(){ S.view='forgot'; render(); },
   regBack:function(){ S.regStep=1; render(); },
   togglepw:function(el){ document.querySelectorAll('input[name=password],input[name=confirm]').forEach(function(i){ i.type=el.checked?'text':'password'; }); },
+  privacy:function(){ openModal('Política de privacidade',legalPrivacy()+'<div class="foot3"><button type="button" class="btn btn-primary" data-act="closeModal">Fechar</button></div>',true); },
+  terms:function(){ openModal('Termos de uso',legalTerms()+'<div class="foot3"><button type="button" class="btn btn-primary" data-act="closeModal">Fechar</button></div>',true); },
   demo:function(){
-    if(!cryptoOK){ toast('Este navegador não oferece a criptografia necessária.',true); return; }
-    var users=load(KEY_USERS,[]), u=users.filter(function(x){ return x.username==='estudante.demo'; })[0];
-    if(u){ enterApp(u); return; }
-    var salt=newSalt();
-    hashPw('Demo@1234',salt,ITER).then(function(h){
-      var id=uid(); u={id:id,username:'estudante.demo',email:'demo@organizaai.exemplo',salt:salt,iter:ITER,hash:h,created:Date.now()};
-      var us=load(KEY_USERS,[]); us.push(u); save(KEY_USERS,us);
-      var d=seedData(); save(KEY_DATA+id,d);
-      var pm=d.materials.filter(function(m){ return m.file&&m.file.name==='exemplo-dmaic.pdf'; })[0];
-      S.user={id:id};
-      var done=pm?putFile(pm.id,new Blob([samplePdfText()],{type:'application/pdf'})):Promise.resolve(true);
-      done.then(function(ok){ if(!ok&&pm){ pm.file.stored=false; save(KEY_DATA+id,d); } enterApp(u); });
-    });
+    var d=seedData(), pm=d.materials.filter(function(m){ return m.file&&m.file.name==='exemplo-dmaic.pdf'; })[0];
+    clearSession(); S.demo=true; S.user={id:'demo',username:'estudante.demo',email:''}; S.data=d;
+    if(pm) memFiles[pm.id]=new Blob([samplePdfText()],{type:'application/pdf'});
+    S.view='app'; render(); window.scrollTo(0,0);
   },
-  logout:function(){ closeModal(); drop(KEY_SESSION); memFiles={}; S.user=null; S.data=null; S.view='landing'; S.nav=false; render(); window.scrollTo(0,0); toast('Você saiu da conta.'); },
+  logout:function(){
+    if(S.demo){ toView('landing'); toast('Você saiu da demonstração.'); return; }
+    var done=function(){ toView('landing'); toast('Você saiu da conta.'); };
+    SB.auth.signOut().then(done,done);
+  },
   go:function(el){ go(el.dataset.page); },
   openNav:function(){ S.nav=true; $('#side').classList.add('open'); document.querySelector('.scrim').classList.add('open'); },
   closeNav:function(){ S.nav=false; $('#side').classList.remove('open'); document.querySelector('.scrim').classList.remove('open'); },
   closeModal:function(){ closeModal(); },
   closeBg:function(el,e){ if(e.target===el) closeModal(); },
   confirmYes:function(){ var f=pendingConfirm; closeModal(); if(f) f(); },
-  dismissMig:function(){ S.data.migrated=false; persist(); render(); },
   newFormation:function(){ openFormationForm(null); },
   editFormation:function(el){ openFormationForm(fm(el.dataset.id)); },
   formationSubjects:function(el){ S.formationId=el.dataset.id; S.fSubject=''; go('subjects'); },
@@ -773,10 +906,13 @@ var A={
     var f=fm(el.dataset.id), ids=S.data.subjects.filter(function(s){ return s.formationId===f.id; }).map(function(s){ return s.id; }), set={}; ids.forEach(function(i){ set[i]=1; });
     var nm=S.data.materials.filter(function(m){ return set[m.subjectId]; }).length;
     confirmBox('Excluir formação','Excluir <strong>'+esc(f.name)+'</strong>? '+(ids.length?'As '+plural(ids.length,'disciplina','disciplinas')+' dela'+(nm?' e os '+plural(nm,'material','materiais'):'')+' também serão excluídos. ':'')+'Resumos, flashcards e questões ligados a essas disciplinas ficam sem disciplina. Esta ação não pode ser desfeita.',function(){
-      cascadeDeleteSubjects(ids);
-      S.data.formations=S.data.formations.filter(function(x){ return x.id!==f.id; });
-      if(S.formationId===f.id) S.formationId='';
-      persist(); if(S.page==='subject') S.page='subjects'; render(); toast('Formação excluída.');
+      var paths=filePathsOfSubjects(ids);
+      API.remove('formations',f.id).then(function(){
+        cascadeDeleteSubjects(ids); delFiles(paths);
+        S.data.formations=S.data.formations.filter(function(x){ return x.id!==f.id; });
+        if(S.formationId===f.id) S.formationId='';
+        if(S.page==='subject') S.page='subjects'; render(); toast('Formação excluída.');
+      }).catch(oops);
     });
   },
   openSubject:function(el){ go('subject',{sid:el.dataset.id}); },
@@ -785,8 +921,11 @@ var A={
   delSubject:function(el){
     var s=subj(el.dataset.id), n=S.data.materials.filter(function(m){ return m.subjectId===s.id; }).length;
     confirmBox('Excluir disciplina','Excluir <strong>'+esc(s.name)+'</strong>? '+(n?'Os '+plural(n,'material','materiais')+' dela também será'+(n===1?'':'ão')+' excluído'+(n===1?'':'s')+'. ':'')+'Resumos, flashcards e questões ligados a ela ficam sem disciplina. Esta ação não pode ser desfeita.',function(){
-      cascadeDeleteSubjects([s.id]);
-      persist(); if(S.page==='subject') S.page='subjects'; render(); toast('Disciplina excluída.');
+      var paths=filePathsOfSubjects([s.id]);
+      API.remove('subjects',s.id).then(function(){
+        cascadeDeleteSubjects([s.id]); delFiles(paths);
+        if(S.page==='subject') S.page='subjects'; render(); toast('Disciplina excluída.');
+      }).catch(oops);
     });
   },
   newMaterial:function(el){ openMaterialForm(null,el&&el.dataset?el.dataset.sid:''); },
@@ -795,38 +934,67 @@ var A={
   delMaterial:function(el){
     var m=byId(S.data.materials,el.dataset.id);
     confirmBox('Excluir material','Excluir <strong>'+esc(m.title)+'</strong>? Esta ação não pode ser desfeita.',function(){
-      if(m.file) delFile(m.id);
-      S.data.materials=S.data.materials.filter(function(x){ return x.id!==m.id; }); persist();
-      if(S.page==='materials') updateResults(); else refresh(); toast('Material excluído.');
+      API.remove('materials',m.id).then(function(){
+        if(m.file&&m.file.path) delFiles([m.file.path]);
+        S.data.materials=S.data.materials.filter(function(x){ return x.id!==m.id; });
+        refreshList(); toast('Material excluído.');
+      }).catch(oops);
     });
   },
   clearFilters:function(){ S.q=''; S.fSubject=''; S.fType=''; refresh(); },
   newSummary:function(){ openSummaryForm(null); },
   editSummary:function(el){ openSummaryForm(byId(S.data.summaries,el.dataset.id)); },
-  delSummary:function(el){ var r=byId(S.data.summaries,el.dataset.id); confirmBox('Excluir resumo','Excluir <strong>'+esc(r.title)+'</strong>?',function(){ S.data.summaries=S.data.summaries.filter(function(x){ return x.id!==r.id; }); persist(); refresh(); toast('Resumo excluído.'); }); },
+  delSummary:function(el){ var r=byId(S.data.summaries,el.dataset.id); confirmBox('Excluir resumo','Excluir <strong>'+esc(r.title)+'</strong>?',function(){ API.remove('summaries',r.id).then(function(){ S.data.summaries=S.data.summaries.filter(function(x){ return x.id!==r.id; }); refresh(); toast('Resumo excluído.'); }).catch(oops); }); },
   newCard:function(){ openCardForm(null); },
   editCard:function(el){ openCardForm(byId(S.data.flashcards,el.dataset.id)); },
-  delCard:function(el){ var c=byId(S.data.flashcards,el.dataset.id); confirmBox('Excluir flashcard','Excluir este flashcard?',function(){ S.data.flashcards=S.data.flashcards.filter(function(x){ return x.id!==c.id; }); persist(); refresh(); toast('Flashcard excluído.'); }); },
+  delCard:function(el){ var c=byId(S.data.flashcards,el.dataset.id); confirmBox('Excluir flashcard','Excluir este flashcard?',function(){ API.remove('flashcards',c.id).then(function(){ S.data.flashcards=S.data.flashcards.filter(function(x){ return x.id!==c.id; }); refresh(); toast('Flashcard excluído.'); }).catch(oops); }); },
   startStudy:function(){
     var ids=S.data.flashcards.filter(function(c){ return inScopeItem(c)&&(!S.fcSubject||c.subjectId===S.fcSubject); }).map(function(c){ return c.id; });
     if(!ids.length) return; S.study={ids:ids,i:0,flip:false}; refresh();
   },
   endStudy:function(){ S.study=null; refresh(); },
   flip:function(){ S.study.flip=!S.study.flip; refresh(); },
-  rate:function(el){ var c=byId(S.data.flashcards,S.study.ids[S.study.i]); c.known=el.dataset.k==='1'; persist(); S.study.i++; S.study.flip=false; refresh(); },
+  rate:function(el){
+    var c=byId(S.data.flashcards,S.study.ids[S.study.i]), prev=c.known; c.known=el.dataset.k==='1';
+    API.patch('flashcards',c.id,{known:c.known}).catch(function(e){ c.known=prev; refresh(); oops(e); });
+    S.study.i++; S.study.flip=false; refresh();
+  },
   newQuestion:function(){ openQuestionForm(null); },
   editQuestion:function(el){ openQuestionForm(byId(S.data.questions,el.dataset.id)); },
-  delQuestion:function(el){ var q=byId(S.data.questions,el.dataset.id); confirmBox('Excluir questão','Excluir esta questão?',function(){ S.data.questions=S.data.questions.filter(function(x){ return x.id!==q.id; }); persist(); refresh(); toast('Questão excluída.'); }); },
+  delQuestion:function(el){ var q=byId(S.data.questions,el.dataset.id); confirmBox('Excluir questão','Excluir esta questão?',function(){ API.remove('questions',q.id).then(function(){ S.data.questions=S.data.questions.filter(function(x){ return x.id!==q.id; }); refresh(); toast('Questão excluída.'); }).catch(oops); }); },
   startQuiz:function(){
     var ids=S.data.questions.filter(function(q){ return inScopeItem(q)&&(!S.qzSubject||q.subjectId===S.qzSubject); }).map(function(q){ return q.id; });
     if(!ids.length) return; S.quiz={ids:ids,i:0,picked:null,score:0}; refresh();
   },
   endQuiz:function(){ S.quiz=null; refresh(); },
   pick:function(el){ var z=S.quiz; if(z.picked!==null) return; z.picked=+el.dataset.i; var q=byId(S.data.questions,z.ids[z.i]); if(z.picked===q.correct) z.score++; refresh(); },
-  nextQ:function(){ S.quiz.i++; S.quiz.picked=null; refresh(); }
+  nextQ:function(){ S.quiz.i++; S.quiz.picked=null; refresh(); },
+  exportData:function(){
+    var d=S.data, iso=function(t){ return new Date(t).toISOString(); };
+    var out={exportadoEm:new Date().toISOString(),conta:{usuario:S.user.username,email:S.user.email},
+      formacoes:d.formations.map(function(x){ return {id:x.id,nome:x.name,tipo:x.kind,periodoAtual:x.period,criadoEm:iso(x.created)}; }),
+      disciplinas:d.subjects.map(function(x){ return {id:x.id,formacaoId:x.formationId,nome:x.name,periodo:x.period,descricao:x.desc,criadoEm:iso(x.created)}; }),
+      materiais:d.materials.map(function(x){ return {id:x.id,disciplinaId:x.subjectId,titulo:x.title,tipo:x.type,descricao:x.desc,link:x.url,lembrete:x.remind||null,estudado:x.done,arquivo:x.file?{nome:x.file.name,tamanhoBytes:x.file.size}:null,criadoEm:iso(x.created)}; }),
+      resumos:d.summaries.map(function(x){ return {id:x.id,disciplinaId:x.subjectId||null,titulo:x.title,texto:x.text,criadoEm:iso(x.created)}; }),
+      flashcards:d.flashcards.map(function(x){ return {id:x.id,disciplinaId:x.subjectId||null,pergunta:x.front,resposta:x.back,dominado:x.known}; }),
+      questoes:d.questions.map(function(x){ return {id:x.id,disciplinaId:x.subjectId||null,enunciado:x.text,alternativas:x.options,corretaIndice:x.correct}; }),
+      observacao:'Os arquivos anexados não vão neste JSON. Baixe-os pela própria plataforma (Visualizar material).'};
+    var url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));
+    var a=document.createElement('a'); a.href=url; a.download='organizaai-meus-dados.json'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); },2000); toast('Download iniciado.');
+  },
+  deleteAccount:function(){
+    openModal('Excluir minha conta','<form class="form-grid" data-form="deleteaccount" novalidate><div class="alert bad form-alert" role="alert" hidden></div>'+
+    '<p>Isto apaga <strong>para sempre</strong> a sua conta, todas as suas formações, disciplinas, materiais, arquivos anexados, resumos, flashcards e questões. Não há como desfazer.</p>'+
+    '<div class="field"><label for="delconfirm">Para confirmar, digite <code>EXCLUIR</code></label><input class="input" id="delconfirm" name="confirm" autocomplete="off" autocapitalize="characters"><p class="err" data-err="confirm" hidden></p></div>'+
+    '<div class="foot3"><button type="button" class="btn" data-act="closeModal">Cancelar</button><button type="submit" class="btn btn-danger">Excluir minha conta</button></div></form>');
+  }
 };
 var C={
-  toggleDone:function(t){ var m=byId(S.data.materials,t.dataset.id); m.done=t.checked; persist(); if(S.page==='materials') updateResults(); else refresh(); },
+  toggleDone:function(t){
+    var m=byId(S.data.materials,t.dataset.id), prev=m.done; m.done=t.checked; refreshList();
+    API.patch('materials',m.id,{done:m.done}).catch(function(e){ m.done=prev; refreshList(); oops(e); });
+  },
   fcFilter:function(t){ S.fcSubject=t.value; refresh(); },
   qzFilter:function(t){ S.qzSubject=t.value; refresh(); }
 };
@@ -840,41 +1008,58 @@ function validateFormation(f,errs){
   else if(!(period>=1&&period<=KMAX[kind])) errs.period='Escolha o período atual.';
   return {name:name,kind:kind,period:period};
 }
+function signupErr(e){
+  var m=String((e&&e.message)||''), c=String((e&&e.code)||'');
+  if(c==='user_already_exists'||/already registered/i.test(m)) return 'Este e-mail já está cadastrado. Tente entrar ou recuperar a senha.';
+  if(c==='weak_password'||/password/i.test(m)&&/weak|least|short/i.test(m)) return 'Escolha uma senha mais forte (mínimo de 8 caracteres, com letras e números).';
+  if(/database error/i.test(m)||c==='unexpected_failure') return 'Não foi possível criar a conta com esses dados. Se o nome de usuário já existir, escolha outro.';
+  if(c==='signup_disabled') return 'O cadastro está temporariamente desativado.';
+  return errMsg(e,'Não foi possível criar a conta. Tente novamente.');
+}
+function loginErr(e){
+  var m=String((e&&e.message)||''), c=String((e&&(e.code||e.error))||'');
+  if(c==='email_not_confirmed'||/not confirmed/i.test(m)) return 'Confirme seu e-mail antes de entrar. Abra a mensagem que enviamos (veja também o spam).';
+  if(c==='invalid_credentials'||/invalid login|invalid credentials/i.test(m)) return 'E-mail, nome de usuário ou senha incorretos.';
+  return errMsg(e,'Não foi possível entrar agora. Tente novamente.');
+}
 var F={
   register:function(f){
     var g=function(n){ return f.elements[n].value; };
-    var username=g('username').trim(), email=g('email').trim().toLowerCase(), pw=g('password'), pw2=g('confirm'), errs={};
-    var users=load(KEY_USERS,[]);
+    var username=g('username').trim(), email=g('email').trim().toLowerCase(), pw=g('password'), pw2=g('confirm'), terms=f.elements.terms.checked, errs={};
     if(!/^[A-Za-z0-9_.]{3,20}$/.test(username)) errs.username='Use de 3 a 20 caracteres: letras, números, ponto ou sublinhado.';
-    else if(users.some(function(u){ return u.username.toLowerCase()===username.toLowerCase(); })) errs.username='Este nome de usuário já está em uso.';
     if(!email) errs.email='Informe seu e-mail.';
-    else if(!EMAIL.test(email)) errs.email='Informe um e-mail válido, como nome@exemplo.com.';
-    else if(users.some(function(u){ return u.email===email; })) errs.email='Este e-mail já está cadastrado.';
-    if(pw.length<8) errs.password='A senha precisa ter pelo menos 8 caracteres.';
-    else if(!/[A-Za-z]/.test(pw)||!/[0-9]/.test(pw)) errs.password='Misture letras e números na senha.';
+    else if(!EMAIL.test(email)||email.length>254) errs.email='Informe um e-mail válido, como nome@exemplo.com.';
+    var pe=pwErr(pw); if(pe) errs.password=pe;
     if(!errs.password&&pw!==pw2) errs.confirm='As senhas não coincidem.';
     else if(!pw2&&!errs.password) errs.confirm='Confirme a senha.';
+    if(!terms) errs.terms='Aceite os termos e a política de privacidade para criar a conta.';
     formAlert(f,'');
     if(!setErrors(f,errs)) return;
-    if(!cryptoOK){ formAlert(f,'Este navegador não oferece a criptografia necessária para proteger a senha. Não foi possível criar a conta.'); return; }
-    S.reg={username:username,email:email,pw:pw,pw2:pw2}; S.regStep=2; render(); window.scrollTo(0,0);
+    if(!SB){ formAlert(f,'O servidor não está configurado neste ambiente.'); return; }
+    var b=f.querySelector('[type=submit]'); b.disabled=true; b.textContent='Verificando…';
+    var back=function(){ b.disabled=false; b.textContent='Continuar'; };
+    fnCall('username-available',{username:username}).then(function(j){
+      if(j.available===false){ back(); setErrors(f,{username:'Este nome de usuário já está em uso.'}); return; }
+      S.reg={username:username,email:email,pw:pw,pw2:pw2,terms:true}; S.regStep=2; render(); window.scrollTo(0,0);
+    }).catch(function(e){ back(); formAlert(f,errMsg(e,'Não foi possível verificar o nome de usuário agora. Tente de novo.')); });
   },
   register2:function(f){
     var errs={}, v=validateFormation(f,errs), r=S.reg;
     formAlert(f,'');
     if(!setErrors(f,errs)) return;
     if(!r){ S.regStep=1; render(); return; }
-    var users=load(KEY_USERS,[]);
-    if(users.some(function(u){ return u.username.toLowerCase()===r.username.toLowerCase()||u.email===r.email; })){ S.regStep=1; render(); toast('Nome de usuário ou e-mail já cadastrado. Revise seus dados.',true); return; }
-    var btn=f.querySelector('[type=submit]'); btn.disabled=true; btn.textContent='Criando conta…';
-    var salt=newSalt();
-    hashPw(r.pw,salt,ITER).then(function(h){
-      var id=uid(), u={id:id,username:r.username,email:r.email,salt:salt,iter:ITER,hash:h,created:Date.now()};
-      var us=load(KEY_USERS,[]); us.push(u); save(KEY_USERS,us);
-      var d=emptyData(); d.formations.push({id:uid(),name:v.name,kind:v.kind,period:v.period,created:Date.now()});
-      save(KEY_DATA+id,d);
-      S.flash={type:'ok',msg:'Conta criada com sucesso! Agora entre com seu e-mail ou nome de usuário.'}; S.prefill=r.username; S.reg=null; S.regStep=1; S.view='login'; render(); window.scrollTo(0,0);
-    }).catch(function(){ btn.disabled=false; btn.textContent='Criar conta'; formAlert(f,'Não foi possível criar a conta. Tente novamente.'); });
+    submitForm(f,'Criando conta…',function(){
+      return SB.auth.signUp({email:r.email,password:r.pw,options:{emailRedirectTo:location.origin+location.pathname,data:{username:r.username,accepted_terms:true,first_formation:{name:v.name,kind:v.kind,period:v.period}}}}).then(function(res){
+        if(res.error) throw res.error;
+        if(res.data.session) return bootSession(res.data.session).then(function(){ toast('Conta criada! Bem-vindo ao OrganizaAí.'); });
+        var em=r.email; S.reg=null; S.regStep=1; S.prefill=em;
+        toView('login',{type:'ok',msg:'Conta criada! Se o e-mail '+em+' ainda não estava cadastrado, enviamos uma mensagem de confirmação. Abra o link e depois é só entrar.'}); S.prefill=em; render();
+      }).catch(function(e){
+        var m=signupErr(e);
+        if(/já está cadastrado/.test(m)){ S.regStep=1; render(); toast(m,true); return; }
+        throw Object.assign(new Error(m),{userMessage:m});
+      });
+    });
   },
   login:function(f){
     var ident=f.elements.ident.value.trim(), pw=f.elements.password.value, errs={};
@@ -882,20 +1067,77 @@ var F={
     if(!pw) errs.password='Informe sua senha.';
     formAlert(f,''); S.flash=null;
     if(!setErrors(f,errs)) return;
-    if(!cryptoOK){ formAlert(f,'Este navegador não oferece a criptografia necessária para verificar a senha.'); return; }
-    var key=ident.toLowerCase(), u=load(KEY_USERS,[]).filter(function(x){ return x.username.toLowerCase()===key||x.email===key; })[0];
-    var btn=f.querySelector('[type=submit]'); btn.disabled=true; btn.textContent='Entrando…';
-    var fail=function(){ btn.disabled=false; btn.textContent='Entrar'; formAlert(f,'E-mail, nome de usuário ou senha incorretos.'); };
-    if(!u){ hashPw(pw,newSalt(),ITER).then(fail,fail); return; }
-    hashPw(pw,u.salt,u.iter).then(function(h){ if(h===u.hash) enterApp(u); else fail(); },fail);
+    if(!SB){ formAlert(f,'O servidor não está configurado neste ambiente.'); return; }
+    var b=f.querySelector('[type=submit]'); b.disabled=true; b.textContent='Entrando…';
+    var p;
+    if(ident.indexOf('@')>=0) p=SB.auth.signInWithPassword({email:ident.toLowerCase(),password:pw}).then(function(r){ if(r.error) throw r.error; return r.data.session; });
+    else p=fnCall('login',{ident:ident,password:pw}).then(function(j){ return SB.auth.setSession(j.session).then(function(r){ if(r.error) throw r.error; return r.data.session; }); });
+    p.then(function(session){ return bootSession(session); }).catch(function(e){
+      if(b.isConnected){ b.disabled=false; b.textContent='Entrar'; }
+      formAlert(f,loginErr(e));
+    });
+  },
+  forgot:function(f){
+    var email=f.elements.email.value.trim().toLowerCase(), errs={};
+    if(!email) errs.email='Informe o e-mail da sua conta.'; else if(!EMAIL.test(email)) errs.email='Informe um e-mail válido.';
+    formAlert(f,''); if(!setErrors(f,errs)) return;
+    if(!SB){ formAlert(f,'O servidor não está configurado neste ambiente.'); return; }
+    submitForm(f,'Enviando…',function(){
+      return SB.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname}).then(function(r){
+        var b=f.querySelector('[type=submit]'); b.disabled=false; b.textContent='Enviar link';
+        if(r.error&&(r.error.status===429||/rate/i.test(r.error.message||''))) throw r.error;
+        var ok=f.querySelector('.form-ok'); ok.textContent='Se existir uma conta com este e-mail, enviamos o link em instantes. Confira também a caixa de spam.'; ok.hidden=false;
+      });
+    });
+  },
+  recover:function(f){
+    var pw=f.elements.password.value, pw2=f.elements.confirm.value, errs={}, pe=pwErr(pw);
+    if(pe) errs.password=pe; else if(pw!==pw2) errs.confirm='As senhas não coincidem.';
+    formAlert(f,''); if(!setErrors(f,errs)) return;
+    submitForm(f,'Salvando…',function(){
+      return SB.auth.updateUser({password:pw}).then(function(r){
+        if(r.error) throw r.error;
+        return SB.auth.getSession().then(function(s){ return bootSession(s.data.session); }).then(function(){ toast('Senha alterada com sucesso.'); });
+      });
+    });
+  },
+  changepw:function(f){
+    var pw=f.elements.password.value, pw2=f.elements.confirm.value, errs={}, pe=pwErr(pw);
+    if(pe) errs.password=pe; else if(pw!==pw2) errs.confirm='As senhas não coincidem.';
+    formAlert(f,''); if(!setErrors(f,errs)) return;
+    submitForm(f,'Salvando…',function(){
+      return SB.auth.updateUser({password:pw}).then(function(r){
+        if(r.error) throw r.error;
+        f.reset(); var b=f.querySelector('[type=submit]'); b.disabled=false; b.textContent='Alterar senha'; toast('Senha alterada com sucesso.');
+      });
+    });
+  },
+  deleteaccount:function(f){
+    var errs={};
+    if(f.elements.confirm.value.trim().toUpperCase()!=='EXCLUIR') errs.confirm='Digite EXCLUIR para confirmar.';
+    formAlert(f,''); if(!setErrors(f,errs)) return;
+    submitForm(f,'Excluindo…',function(){
+      return SB.auth.getSession().then(function(s){
+        var tk=s.data&&s.data.session&&s.data.session.access_token; if(!tk) throw {code:'session_expired'};
+        return fnCall('delete-account',{},tk);
+      }).then(function(){
+        var end=function(){ toView('landing'); toast('Sua conta e todos os seus dados foram excluídos.'); };
+        SB.auth.signOut({scope:'local'}).then(end,end);
+      });
+    });
   },
   quicksearch:function(f){ S.q=f.elements.qq.value.trim(); S.fSubject=''; S.fType=''; go('materials'); },
   formation:function(f){
     var id=f.elements.id.value, errs={}, v=validateFormation(f,errs);
     if(!errs.name&&S.data.formations.some(function(x){ return x.id!==id&&norm(x.name)===norm(v.name)&&x.kind===v.kind; })) errs.name='Você já cadastrou esta formação.';
     if(!setErrors(f,errs)) return;
-    if(id){ var x=fm(id); x.name=v.name; x.kind=v.kind; x.period=v.period; } else S.data.formations.push({id:uid(),name:v.name,kind:v.kind,period:v.period,created:Date.now()});
-    persist(); closeModal(); render(); toast(id?'Formação atualizada.':'Formação cadastrada.');
+    var x=id?fm(id):null, o={id:x?x.id:uid(),name:v.name,kind:v.kind,period:v.period,created:x?x.created:Date.now()};
+    submitForm(f,'Salvando…',function(){
+      return API.save('formations',o).then(function(){
+        if(x){ x.name=o.name; x.kind=o.kind; x.period=o.period; } else S.data.formations.push(o);
+        closeModal(); render(); toast(id?'Formação atualizada.':'Formação cadastrada.');
+      });
+    });
   },
   subject:function(f){
     var id=f.elements.id.value, fid=f.elements.formation.value, name=f.elements.name.value.trim().replace(/\s+/g,' '), period=+f.elements.period.value, desc=f.elements.desc.value.trim(), errs={};
@@ -906,8 +1148,13 @@ var F={
     var max=form?Math.max(KMAX[form.kind],old?old.period:0):12;
     if(!(period>=1&&period<=max)) errs.period='Escolha o período da disciplina.';
     if(!setErrors(f,errs)) return;
-    if(old){ old.formationId=fid; old.name=name; old.period=period; old.desc=desc; } else S.data.subjects.push({id:uid(),formationId:fid,name:name,period:period,desc:desc,created:Date.now()});
-    persist(); closeModal(); render(); toast(id?'Disciplina atualizada.':'Disciplina cadastrada.');
+    var o={id:old?old.id:uid(),formationId:fid,name:name,period:period,desc:desc,created:old?old.created:Date.now()};
+    submitForm(f,'Salvando…',function(){
+      return API.save('subjects',o).then(function(){
+        if(old){ old.formationId=fid; old.name=name; old.period=period; old.desc=desc; } else S.data.subjects.push(o);
+        closeModal(); render(); toast(id?'Disciplina atualizada.':'Disciplina cadastrada.');
+      });
+    });
   },
   material:function(f){
     var id=f.elements.id.value, title=f.elements.title.value.trim(), sid=f.elements.subject.value, type=f.elements.type.value, desc=f.elements.desc.value.trim(), url=f.elements.url.value.trim(), remind=f.elements.remind.value, errs={};
@@ -916,40 +1163,41 @@ var F={
     if(!sid||!subj(sid)) errs.subject='Escolha a disciplina deste material.';
     if(url&&!/^https?:\/\/\S+$/i.test(url)) errs.url='Informe um endereço que comece com http:// ou https://.';
     else if(type==='link'&&!url) errs.url='Informe o endereço do link.';
-    if(file&&file.size>MAX_FILE) errs.file='O arquivo tem '+fmtSize(file.size)+'. O limite do protótipo é 25 MB.';
+    if(file&&file.size>MAX_FILE) errs.file='O arquivo tem '+fmtSize(file.size)+'. O limite é 25 MB.';
+    else if(file&&!mimeFor(file)) errs.file='Este tipo de arquivo não é aceito. Use PDF, imagem, Word, PowerPoint, Excel, texto ou ZIP.';
     if(!setErrors(f,errs)) return;
-    var old=id?byId(S.data.materials,id):null, att=old?old.file:null, rm=f.elements.rmfile&&f.elements.rmfile.checked, mid=old?old.id:uid();
-    if(rm) att=null;
-    function finish(newAtt){
-      if(old){ old.title=title; old.subjectId=sid; old.type=type; old.desc=desc; old.url=url; old.remind=remind; old.file=newAtt; }
-      else S.data.materials.push({id:mid,subjectId:sid,title:title,type:type,desc:desc,url:url,file:newAtt,remind:remind,done:false,created:Date.now()});
-      persist(); closeModal(); if(S.page==='materials') render(); else refresh(); toast(old?'Material atualizado.':'Material cadastrado.');
-    }
-    if(file){
-      var btn=f.querySelector('[type=submit]'); btn.disabled=true; btn.textContent='Salvando…';
-      putFile(mid,file).then(function(stored){
-        finish({name:file.name,size:file.size,type:file.type||'',stored:stored});
-        if(!stored) toast('Arquivo anexado, mas não foi possível guardá-lo de forma permanente. Ele só vale até recarregar a página.',true);
+    var old=id?byId(S.data.materials,id):null, rm=f.elements.rmfile&&f.elements.rmfile.checked, mid=old?old.id:uid(), oldPath=old&&old.file?old.file.path:null;
+    submitForm(f,file?'Enviando arquivo…':'Salvando…',function(){
+      var up=file?putFile(mid,file).then(function(r){ return {path:r.path,name:file.name,size:file.size,type:mimeFor(file)||''}; }):Promise.resolve(rm?null:(old?old.file:null));
+      return up.then(function(att){
+        var o={id:mid,subjectId:sid,title:title,type:type,desc:desc,url:url,remind:remind,done:old?old.done:false,created:old?old.created:Date.now(),file:att};
+        return API.save('materials',o).then(function(){ return o; },function(e){ if(file&&att) delFiles([att.path]); throw e; });
+      }).then(function(o){
+        if(oldPath&&(!o.file||o.file.path!==oldPath)) delFiles([oldPath]);
+        if(old){ old.title=o.title; old.subjectId=o.subjectId; old.type=o.type; old.desc=o.desc; old.url=o.url; old.remind=o.remind; old.file=o.file; } else S.data.materials.push(o);
+        closeModal(); if(S.page==='materials') render(); else refresh(); toast(old?'Material atualizado.':'Material cadastrado.');
       });
-    } else { if(rm&&old&&old.file) delFile(old.id); finish(att); }
+    });
   },
   summary:function(f){
     var id=f.elements.id.value, title=f.elements.title.value.trim(), text=f.elements.text.value.trim(), errs={};
     if(title.length<2) errs.title='Informe o título do resumo.';
     if(text.length<5) errs.text='Escreva o texto do resumo.';
     if(!setErrors(f,errs)) return;
-    var sid=f.elements.subject.value;
-    if(id){ var r=byId(S.data.summaries,id); r.title=title; r.text=text; r.subjectId=sid; } else S.data.summaries.push({id:uid(),subjectId:sid,title:title,text:text,created:Date.now()});
-    persist(); closeModal(); refresh(); toast('Resumo salvo.');
+    var sid=f.elements.subject.value, r=id?byId(S.data.summaries,id):null, o={id:r?r.id:uid(),subjectId:sid,title:title,text:text,created:r?r.created:Date.now()};
+    submitForm(f,'Salvando…',function(){
+      return API.save('summaries',o).then(function(){ if(r){ r.title=title; r.text=text; r.subjectId=sid; } else S.data.summaries.push(o); closeModal(); refresh(); toast('Resumo salvo.'); });
+    });
   },
   card:function(f){
     var id=f.elements.id.value, front=f.elements.front.value.trim(), back=f.elements.back.value.trim(), errs={};
     if(front.length<2) errs.front='Escreva a pergunta.';
     if(back.length<1) errs.back='Escreva a resposta.';
     if(!setErrors(f,errs)) return;
-    var sid=f.elements.subject.value;
-    if(id){ var c=byId(S.data.flashcards,id); c.front=front; c.back=back; c.subjectId=sid; } else S.data.flashcards.push({id:uid(),subjectId:sid,front:front,back:back,known:false});
-    persist(); closeModal(); refresh(); toast('Flashcard salvo.');
+    var sid=f.elements.subject.value, c=id?byId(S.data.flashcards,id):null, o={id:c?c.id:uid(),subjectId:sid,front:front,back:back,known:c?c.known:false,created:c?c.created:Date.now()};
+    submitForm(f,'Salvando…',function(){
+      return API.save('flashcards',o).then(function(){ if(c){ c.front=front; c.back=back; c.subjectId=sid; } else S.data.flashcards.push(o); closeModal(); refresh(); toast('Flashcard salvo.'); });
+    });
   },
   question:function(f){
     var id=f.elements.id.value, text=f.elements.text.value.trim(), errs={}, opts=[], correct=-1, i, chosen=f.querySelector('input[name=correct]:checked');
@@ -960,9 +1208,10 @@ var F={
     else if(!raw[+chosen.value]) errs.correct='A alternativa marcada como correta está vazia.';
     if(!setErrors(f,errs)) return;
     for(i=0;i<4;i++){ if(raw[i]){ if(i===+chosen.value) correct=opts.length; opts.push(raw[i]); } }
-    var sid=f.elements.subject.value;
-    if(id){ var q=byId(S.data.questions,id); q.text=text; q.options=opts; q.correct=correct; q.subjectId=sid; } else S.data.questions.push({id:uid(),subjectId:sid,text:text,options:opts,correct:correct});
-    persist(); closeModal(); refresh(); toast('Questão salva.');
+    var sid=f.elements.subject.value, q=id?byId(S.data.questions,id):null, o={id:q?q.id:uid(),subjectId:sid,text:text,options:opts,correct:correct,created:q?q.created:Date.now()};
+    submitForm(f,'Salvando…',function(){
+      return API.save('questions',o).then(function(){ if(q){ q.text=text; q.options=opts; q.correct=correct; q.subjectId=sid; } else S.data.questions.push(o); closeModal(); refresh(); toast('Questão salva.'); });
+    });
   }
 };
 
@@ -1000,14 +1249,34 @@ document.addEventListener('change',function(e){
   var c=t.getAttribute&&t.getAttribute('data-change'); if(c&&C[c]) C[c](t);
 });
 document.addEventListener('keydown',function(e){
-  if(e.key==='Escape'){ if($('#modal').innerHTML) closeModal(); else if(S.nav) A.closeNav(); }
+  if(e.key==='Escape'){ if($('#modal').innerHTML) closeModal(); else if(S.nav) A.closeNav(); return; }
+  if(e.key==='Tab'&&$('#modal .modal')){
+    var els=[].slice.call(document.querySelectorAll('#modal button,#modal input:not([type=hidden]),#modal select,#modal textarea,#modal a[href]')).filter(function(x){ return !x.disabled&&x.offsetParent!==null; });
+    if(!els.length) return;
+    var first=els[0], last=els[els.length-1];
+    if(e.shiftKey&&document.activeElement===first){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
+  }
 });
 
 /* ---------- início ---------- */
 (function boot(){
-  var sid=load(KEY_SESSION,null);
-  if(sid){ var u=load(KEY_USERS,[]).filter(function(x){ return x.id===sid; })[0]; if(u){ enterApp(u); return; } drop(KEY_SESSION); }
   render();
+  if(!SB){ S.view='landing'; render(); return; }
+  SB.auth.onAuthStateChange(function(ev){
+    // não chamar o Supabase aqui dentro: adia para fora do callback
+    if(ev==='PASSWORD_RECOVERY'){ setTimeout(function(){ S.recover=true; S.view='recover'; S.user=null; render(); },0); }
+    else if(ev==='SIGNED_OUT'){ setTimeout(function(){ if(S.user&&!S.demo) toView('landing'); },0); }
+  });
+  SB.auth.getSession().then(function(r){
+    if(S.recover) return;
+    var session=r&&r.data&&r.data.session;
+    if(!session){ S.view='landing'; render(); return; }
+    return bootSession(session);
+  }).catch(function(e){
+    S.view='landing'; render();
+    if(!expired(e)) toast(errMsg(e,'Não foi possível carregar seus dados agora. Tente recarregar a página.'),true);
+  });
 })();
 
 /* ganchos para testes */

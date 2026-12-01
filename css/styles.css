@@ -137,7 +137,8 @@ textarea.input{min-height:96px;resize:vertical}
 .userbox{margin-top:10px;border-top:1px solid var(--line);padding:12px 6px 0;display:grid;gap:8px}
 .userbox .who{display:flex;align-items:center;gap:10px;min-width:0}
 .userbox .who span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
-.main{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.main{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-content:start}
+#content{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;min-width:0;align-content:start}
 .bar-app{display:none}
 .scrim{display:none}
 .scopebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -270,6 +271,69 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
   .modal{padding:16px}
 }
 @media (prefers-reduced-motion:reduce){.side{transition:none}}
+
+/* ===== Refinamentos v2 ===== */
+:root{--radius:14px;--ease:cubic-bezier(.2,.7,.2,1)}
+.btn,.icon-btn,.nav,.input,.mat,.card.subj,.opt{transition:background-color .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease),box-shadow .15s var(--ease)}
+.btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.65;cursor:progress;transform:none}
+.card{box-shadow:0 1px 0 rgba(24,32,47,.02)}
+.card.subj:hover,.mat:hover{border-color:var(--line-strong);box-shadow:var(--shadow)}
+.input:focus{border-color:var(--btn);box-shadow:0 0 0 3px var(--blue-soft)}
+.page-head{padding-bottom:2px}
+.page-head h1{font-size:28px;letter-spacing:-.02em}
+.page-head p{max-width:62ch}
+.stat{position:relative;overflow:hidden}
+.stat::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--btn);opacity:.9}
+.stat:nth-child(2)::before{background:var(--lilac-text)}
+.stat:nth-child(3)::before{background:var(--green)}
+.stat:nth-child(4)::before{background:#E0A800}
+.stat .n{margin-top:2px}
+.rem h2{display:flex;align-items:center;gap:8px;font-size:17px}
+.nav.on{box-shadow:inset 3px 0 0 var(--btn)}
+.side .logo{padding:4px 8px 12px}
+.userbox .btn{width:100%}
+.alert .alert-row{align-items:center}
+.demo-bar{position:sticky;top:8px;z-index:30;box-shadow:var(--shadow)}
+.scopebar{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:8px 12px}
+.scopebar select{border:0;min-height:36px;padding-left:6px}
+.empty{background:linear-gradient(var(--surface),var(--surface))}
+
+/* telas públicas */
+.foot{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between;align-items:center}
+.linkbtn.plain{font-weight:500;text-decoration-thickness:1px;text-underline-offset:3px}
+.rowsplit{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.rowsplit .linkbtn{font-size:14px}
+.check.terms{align-items:flex-start;line-height:1.45}
+.check.terms input{margin-top:2px;flex:none}
+.authnote{display:flex;gap:8px;align-items:flex-start;color:var(--muted);justify-content:center;text-align:left}
+.authnote .ic{margin-top:2px;color:var(--green)}
+.demo-card{display:grid;gap:0;padding:16px}
+.boot{min-height:60vh;display:grid;place-content:center;justify-items:center;gap:14px}
+.spin{width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--btn);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.hero h1{letter-spacing:-.03em}
+.mock{transform:rotate(.6deg)}
+
+/* conta e textos legais */
+.kv{margin:0;display:grid;gap:0}
+.kv>div{display:grid;grid-template-columns:minmax(120px,200px) 1fr;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.kv>div:first-child{border-top:0;padding-top:0}
+.kv dt{color:var(--muted);font-size:14px}
+.kv dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.danger-zone{border-color:var(--danger);background:var(--danger-soft)}
+.danger-zone h2{color:var(--danger)}
+.legal{display:grid;gap:10px;font-size:14.5px;overflow-wrap:anywhere}
+.legal h3{font-size:15px;margin-top:6px}
+.legal ul{margin:0;padding-left:20px;display:grid;gap:4px}
+
+@media (max-width:520px){
+  .page-head h1{font-size:23px}
+  .kv>div{grid-template-columns:1fr;gap:2px}
+  .mock{transform:none}
+  .demo-bar .alert-row{flex-direction:column;align-items:stretch}
+}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2s}.btn:active{transform:none}*{transition:none!important}}
 
 /* Base da página (no Artifact estes ajustes vinham do esqueleto de publicação) */
 html{color-scheme:light;-webkit-text-size-adjust:100%}
