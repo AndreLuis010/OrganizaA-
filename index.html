@@ -4,10 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>OrganizaAí</title>
-<meta name="description" content="OrganizaAí: protótipo de plataforma para estudantes organizarem formações, disciplinas e materiais de estudo. Versão de demonstração.">
+<meta name="description" content="OrganizaAí: protótipo de plataforma para estudantes organizarem formações, disciplinas e materiais de estudo. Gratuito para estudantes.">
 <meta name="theme-color" content="#2456D6">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://jzefzyndhviuqulolfbu.supabase.co; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta property="og:title" content="OrganizaAí">
-<meta property="og:description" content="Organize formações, disciplinas e materiais de estudo em um só lugar. Versão de demonstração.">
+<meta property="og:description" content="Organize formações, disciplinas e materiais de estudo em um só lugar. Gratuito para estudantes.">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -19,6 +21,8 @@
 <div id="root"></div>
 <div id="modal"></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="vendor/supabase/supabase.js"></script>
+<script src="js/config.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
