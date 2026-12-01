@@ -79,6 +79,9 @@ var I={
   user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   download:'<path d="M12 4v11M7 11l5 5 5-5"/><path d="M5 20h14"/>',
   shield:'<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon:'<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+  monitor:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   eye:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
 };
 function ic(n,s){ s=s||18; return '<svg class="ic" width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+I[n]+'</svg>'; }
@@ -100,13 +103,27 @@ function periodOptions(kind,sel){
 }
 function kindOptions(sel){ return KINDS.map(function(k){ return '<option value="'+k[0]+'"'+(sel===k[0]?' selected':'')+'>'+k[1]+'</option>'; }).join(''); }
 var AVA=['a','b','c'];
+var THEME_LABEL={auto:'Automático',light:'Claro',dark:'Escuro'}, THEME_NEXT={auto:'light',light:'dark',dark:'auto'};
+function getTheme(){ try{ var t=localStorage.getItem('oa-theme'); return t==='light'||t==='dark'?t:'auto'; }catch(e){ return S&&S.theme||'auto'; } }
+function applyTheme(t){
+  var r=document.documentElement; S.theme=t;
+  if(t==='auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme',t);
+  try{ if(t==='auto') localStorage.removeItem('oa-theme'); else localStorage.setItem('oa-theme',t); }catch(e){}
+  var dark=t==='dark'||(t==='auto'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches), m=document.querySelector('meta[name=theme-color]');
+  if(m) m.setAttribute('content',dark?'#0F1521':'#2456D6');
+}
+function themeIcon(t){ return ic(t==='dark'?'moon':t==='light'?'sun':'monitor',t==='auto'?18:18); }
+function themeBtn(labeled){
+  var t=getTheme(), lab='Tema: '+THEME_LABEL[t];
+  return '<button type="button" class="'+(labeled?'btn btn-sm':'icon-btn')+' theme-btn" data-act="theme" data-labeled="'+(labeled?1:0)+'" aria-label="'+lab+'. Clique para alterar" title="'+lab+'">'+themeIcon(t)+(labeled?' <span>'+lab+'</span>':'')+'</button>';
+}
 var MAX_FILE=25*1024*1024;
 var PDFJS='vendor/pdfjs/pdf.min.js';
 var PDFWORKER='vendor/pdfjs/pdf.worker.min.js';
 var PDF_MAX_PAGES=30;
 
 /* ---------- estado ---------- */
-var S={view:'boot',page:'dashboard',subjectId:null,formationId:'',user:null,data:null,demo:false,recover:false,q:'',fSubject:'',fType:'',flash:null,prefill:'',study:null,quiz:null,fcSubject:'',qzSubject:'',nav:false,regStep:1,reg:null,viewId:null};
+var S={theme:'auto',view:'boot',page:'dashboard',subjectId:null,formationId:'',user:null,data:null,demo:false,recover:false,q:'',fSubject:'',fType:'',flash:null,prefill:'',study:null,quiz:null,fcSubject:'',qzSubject:'',nav:false,regStep:1,reg:null,viewId:null};
 function emptyData(){ return {formations:[],subjects:[],materials:[],summaries:[],flashcards:[],questions:[]}; }
 function byId(arr,id){ for(var i=0;i<arr.length;i++) if(arr[i].id===id) return arr[i]; return null; }
 function subj(id){ return byId(S.data.subjects,id); }
@@ -295,7 +312,7 @@ function legalLinks(){ return '<button type="button" class="linkbtn plain" data-
 function viewBoot(){ return '<div class="boot" role="status" aria-live="polite"><div class="spin" aria-hidden="true"></div><p class="muted">Carregando…</p></div>'; }
 
 function viewLanding(){
-  return '<div class="wrap"><header class="top">'+logo('home')+'<div class="actions"><button type="button" class="btn" data-act="toLogin">Entrar</button><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button></div></header>'+
+  return '<div class="wrap"><header class="top">'+logo('home')+'<div class="actions">'+themeBtn()+'<button type="button" class="btn" data-act="toLogin">Entrar</button><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button></div></header>'+
   '<main><section class="hero"><div><span class="eyebrow">Para estudantes universitários e de cursos técnicos</span><h1>Todos os seus materiais de estudo em um só lugar.</h1>'+
   '<p class="lead">O OrganizaAí reúne PDFs, slides, anotações, exercícios e links por formação, disciplina e período. Você cadastra uma vez e encontra em segundos, sem procurar em pastas, grupos de conversa e e-mails.</p>'+
   '<div class="cta"><button type="button" class="btn btn-primary" data-act="toRegister">Criar conta</button><button type="button" class="btn" data-act="toLogin">Entrar</button></div>'+
@@ -322,7 +339,7 @@ function svcWarn(){ return SB?'':'<div class="alert bad" role="alert">O servidor
 function viewRegister(){
   var r=S.reg||{username:'',email:'',pw:'',pw2:'',terms:false};
   if(S.regStep===2){
-    return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Sua formação</h1><p class="muted">Conte o que você estuda. Você poderá adicionar outras formações depois, em Minhas Formações.</p></div>'+
+    return '<div class="wrap"><header class="top">'+logo('home')+themeBtn()+'</header><main class="auth"><div><h1>Sua formação</h1><p class="muted">Conte o que você estuda. Você poderá adicionar outras formações depois, em Minhas Formações.</p></div>'+
     '<form class="card" data-form="register2" novalidate><div class="stepind"><span class="chip blue">Etapa 2 de 2</span><span class="muted">Formação acadêmica</span></div><div class="alert bad form-alert" role="alert" hidden></div>'+
     '<div class="field"><label for="fname">Nome do curso</label><input class="input" id="fname" name="name" maxlength="80" placeholder="Ex.: Engenharia de Produção"><p class="err" data-err="name" hidden></p></div>'+
     '<div class="two"><div class="field"><label for="fkind">Tipo de formação</label><select class="input" id="fkind" name="kind">'+kindOptions('graduacao')+'</select><p class="err" data-err="kind" hidden></p></div>'+
@@ -330,7 +347,7 @@ function viewRegister(){
     '<p class="hint">A conta começa sem disciplinas. Você cadastra as suas depois.</p>'+
     '<div class="actions" style="justify-content:space-between"><button type="button" class="btn" data-act="regBack">Voltar</button><button class="btn btn-primary" type="submit">Criar conta</button></div></form></main></div>';
   }
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Criar conta</h1><p class="muted">Leva menos de um minuto.</p></div>'+svcWarn()+
+  return '<div class="wrap"><header class="top">'+logo('home')+themeBtn()+'</header><main class="auth"><div><h1>Criar conta</h1><p class="muted">Leva menos de um minuto.</p></div>'+svcWarn()+
   '<form class="card" data-form="register" novalidate><div class="stepind"><span class="chip blue">Etapa 1 de 2</span><span class="muted">Dados de acesso</span></div><div class="alert bad form-alert" role="alert" hidden></div>'+
   '<div class="field"><label for="username">Nome de usuário</label><input class="input" id="username" name="username" autocomplete="username" maxlength="20" autocapitalize="none" spellcheck="false" value="'+esc(r.username)+'"><p class="hint">3 a 20 caracteres: letras, números, ponto ou sublinhado.</p><p class="err" data-err="username" hidden></p></div>'+
   '<div class="field"><label for="email">E-mail</label><input class="input" id="email" name="email" type="email" autocomplete="email" value="'+esc(r.email)+'"><p class="err" data-err="email" hidden></p></div>'+
@@ -344,7 +361,7 @@ function viewRegister(){
 
 function viewLogin(){
   var fl=S.flash?'<div class="alert '+(S.flash.type==='ok'?'ok':'bad')+'" role="status">'+esc(S.flash.msg)+'</div>':'';
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Entrar</h1><p class="muted">Acesse seus materiais e disciplinas.</p></div>'+fl+svcWarn()+
+  return '<div class="wrap"><header class="top">'+logo('home')+themeBtn()+'</header><main class="auth"><div><h1>Entrar</h1><p class="muted">Acesse seus materiais e disciplinas.</p></div>'+fl+svcWarn()+
   '<form class="card" data-form="login" novalidate><div class="alert bad form-alert" role="alert" hidden></div>'+
   '<div class="field"><label for="ident">E-mail ou nome de usuário</label><input class="input" id="ident" name="ident" autocomplete="username" autocapitalize="none" spellcheck="false" value="'+esc(S.prefill)+'"><p class="err" data-err="ident" hidden></p></div>'+
   '<div class="field"><label for="password">Senha</label><input class="input" id="password" name="password" type="password" autocomplete="current-password"><p class="err" data-err="password" hidden></p></div>'+
@@ -355,7 +372,7 @@ function viewLogin(){
 }
 
 function viewForgot(){
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Recuperar senha</h1><p class="muted">Informe o e-mail da sua conta. Enviaremos um link para criar uma nova senha.</p></div>'+
+  return '<div class="wrap"><header class="top">'+logo('home')+themeBtn()+'</header><main class="auth"><div><h1>Recuperar senha</h1><p class="muted">Informe o e-mail da sua conta. Enviaremos um link para criar uma nova senha.</p></div>'+
   '<form class="card" data-form="forgot" novalidate><div class="alert bad form-alert" role="alert" hidden></div><div class="alert ok form-ok" role="status" hidden></div>'+
   '<div class="field"><label for="femail">E-mail</label><input class="input" id="femail" name="email" type="email" autocomplete="email"><p class="err" data-err="email" hidden></p></div>'+
   '<button class="btn btn-primary" type="submit">Enviar link</button>'+
@@ -363,7 +380,7 @@ function viewForgot(){
 }
 
 function viewRecover(){
-  return '<div class="wrap"><header class="top">'+logo('home')+'</header><main class="auth"><div><h1>Nova senha</h1><p class="muted">Escolha uma nova senha para a sua conta.</p></div>'+
+  return '<div class="wrap"><header class="top">'+logo('home')+themeBtn()+'</header><main class="auth"><div><h1>Nova senha</h1><p class="muted">Escolha uma nova senha para a sua conta.</p></div>'+
   '<form class="card" data-form="recover" novalidate><div class="alert bad form-alert" role="alert" hidden></div>'+
   '<div class="field"><label for="password">Nova senha</label><input class="input" id="password" name="password" type="password" autocomplete="new-password"><p class="hint">'+pwHint()+'</p><p class="err" data-err="password" hidden></p></div>'+
   '<div class="field"><label for="confirm">Confirmar nova senha</label><input class="input" id="confirm" name="confirm" type="password" autocomplete="new-password"><p class="err" data-err="confirm" hidden></p></div>'+
@@ -372,23 +389,50 @@ function viewRecover(){
 }
 
 /* textos legais (resumo em linguagem simples; revise com o responsável jurídico antes de operar em produção) */
+var LEGAL_DATE='01/12/2026';
+function legalWho(){
+  var nome=CFG.controller?esc(CFG.controller):'a equipe responsável pelo projeto acadêmico OrganizaAí';
+  var c=CFG.contact?' Canal de contato: <a href="mailto:'+esc(CFG.contact)+'">'+esc(CFG.contact)+'</a>.':'';
+  return nome+'.'+c;
+}
 function legalPrivacy(){
-  var c=CFG.contact?'<p><strong>Contato do responsável:</strong> '+esc(CFG.contact)+'</p>':'';
-  return '<div class="legal"><p>O OrganizaAí é um projeto acadêmico. Esta política explica, de forma simples, quais dados são tratados e quais são os seus direitos (Lei nº 13.709/2018, a LGPD).</p>'+
-  '<h3>Dados que tratamos</h3><ul><li><strong>Conta:</strong> nome de usuário, e-mail e senha (guardada com criptografia pelo serviço de autenticação).</li><li><strong>Conteúdo que você cadastra:</strong> formações, disciplinas, materiais (inclusive arquivos anexados), resumos, flashcards e questões.</li><li><strong>Técnicos:</strong> registros mínimos de acesso e segurança mantidos pela infraestrutura.</li></ul>'+
-  '<h3>Para que usamos</h3><p>Apenas para fornecer a plataforma: criar sua conta, entrar, guardar e exibir o seu conteúdo e enviar e-mails de confirmação e de recuperação de senha. Não vendemos nem compartilhamos seus dados para publicidade e não usamos seu conteúdo para treinar modelos.</p>'+
-  '<h3>Base legal</h3><p>Execução do serviço que você solicitou ao criar a conta (art. 7º, V) e o seu consentimento ao aceitar estes termos (art. 7º, I).</p>'+
-  '<h3>Onde ficam os dados</h3><p>Em banco de dados e armazenamento de arquivos de um provedor de nuvem (Supabase). Cada conta só acessa as próprias informações, com regras de segurança aplicadas no banco. Os arquivos ficam em área privada.</p>'+
-  '<h3>Por quanto tempo</h3><p>Enquanto a sua conta existir. Ao excluir a conta, os dados e os arquivos são apagados.</p>'+
-  '<h3>Seus direitos</h3><p>Você pode, na página <strong>Minha conta</strong>: exportar uma cópia dos seus dados e excluir a sua conta. Também pode pedir acesso, correção ou informações sobre o tratamento pelo contato abaixo.</p>'+c+
-  '<p class="hint">Não cadastre dados pessoais sensíveis de terceiros no conteúdo dos seus materiais.</p></div>';
+  return '<div class="legal"><p class="hint">Última atualização: '+LEGAL_DATE+'</p>'+
+  '<p>Esta política explica, em linguagem simples, quais dados o OrganizaAí trata, por quê, por quanto tempo e quais são os seus direitos, conforme a Lei Geral de Proteção de Dados (LGPD, Lei nº 13.709/2018).</p>'+
+  '<h3>1. Quem é o responsável</h3><p>O controlador dos dados é '+legalWho()+'</p>'+
+  '<h3>2. Quais dados tratamos</h3><ul>'+
+  '<li><strong>Dados de conta:</strong> nome de usuário, e-mail e senha. A senha é guardada de forma criptografada (hash) pelo serviço de autenticação; ninguém da equipe consegue lê-la.</li>'+
+  '<li><strong>Conteúdo que você cadastra:</strong> formações, disciplinas, materiais (títulos, descrições, links e arquivos anexados), resumos, flashcards e questões.</li>'+
+  '<li><strong>Dados técnicos:</strong> registros de acesso e de segurança gerados pela infraestrutura (como endereço IP e data/hora), usados para proteger o serviço.</li>'+
+  '<li><strong>No seu aparelho:</strong> o navegador guarda a sessão de login e a sua preferência de tema. Não usamos cookies de publicidade nem ferramentas de rastreamento.</li></ul>'+
+  '<h3>3. Para que usamos e em que base legal</h3><ul>'+
+  '<li>Criar a conta, autenticar você e manter a sua sessão: execução do serviço que você pediu (art. 7º, V).</li>'+
+  '<li>Guardar, organizar e mostrar o seu conteúdo: execução do serviço (art. 7º, V).</li>'+
+  '<li>Enviar e-mails de confirmação de cadastro e de recuperação de senha: execução do serviço (art. 7º, V).</li>'+
+  '<li>Segurança, prevenção a fraudes e abusos: legítimo interesse (art. 7º, IX), com o mínimo de dados necessário.</li>'+
+  '<li>Registro do seu aceite a estes documentos: consentimento (art. 7º, I).</li></ul>'+
+  '<p>Não vendemos seus dados, não os usamos para publicidade e não usamos o seu conteúdo para treinar modelos de inteligência artificial.</p>'+
+  '<h3>4. Com quem compartilhamos</h3><p>Apenas com prestadores que operam a plataforma em nosso nome: o <strong>Supabase</strong> (banco de dados, autenticação, armazenamento de arquivos e envio de e-mails) e o <strong>GitHub Pages</strong> (hospedagem das páginas do site). As fontes de letra são carregadas do <strong>Google Fonts</strong>, o que permite ao Google receber o endereço IP do seu navegador. Podemos também divulgar dados quando uma lei ou ordem judicial exigir.</p>'+
+  '<h3>5. Transferência internacional</h3><p>Os servidores do Supabase estão nos Estados Unidos. Por isso, seus dados podem ser tratados fora do Brasil, com as salvaguardas contratuais e de segurança do provedor (LGPD, art. 33).</p>'+
+  '<h3>6. Por quanto tempo guardamos</h3><p>Enquanto a sua conta existir. Quando você exclui a conta, apagamos a conta, o conteúdo e os arquivos anexados. Registros técnicos de segurança podem permanecer pelo prazo curto definido pelo provedor, e cópias de segurança podem demorar algum tempo para expirar.</p>'+
+  '<h3>7. Como protegemos</h3><p>Conexão criptografada (HTTPS), regras de acesso no banco que isolam cada conta das demais, arquivos em área privada, senhas com hash e limites de tentativas de acesso. Nenhum sistema é totalmente imune a falhas; se houver um incidente que possa causar risco relevante a você, avisaremos você e a ANPD, nos termos da lei.</p>'+
+  '<h3>8. Seus direitos</h3><p>Você pode, a qualquer momento: confirmar que tratamos seus dados e ter acesso a eles; corrigir dados incorretos; pedir a eliminação; levar uma cópia (portabilidade); saber com quem compartilhamos; revogar o consentimento; e se opor a tratamentos indevidos. Em <strong>Minha conta</strong> você já pode <strong>exportar seus dados</strong> e <strong>excluir a conta</strong> sozinho. Para os demais pedidos, use o canal de contato acima. Você também pode reclamar à Autoridade Nacional de Proteção de Dados (ANPD).</p>'+
+  '<h3>9. Menores de idade</h3><p>Se você tem menos de 18 anos, use a plataforma com o conhecimento e o consentimento de um responsável legal (LGPD, art. 14). Não é permitido o cadastro de menores de 13 anos.</p>'+
+  '<h3>10. Conteúdo de terceiros</h3><p>Não cadastre nos seus materiais dados pessoais sensíveis de outras pessoas (como saúde, religião ou documentos de identificação). Você é responsável pelo que anexa.</p>'+
+  '<h3>11. Mudanças nesta política</h3><p>Se houver mudanças relevantes, avisaremos na própria plataforma e atualizaremos a data no topo deste texto.</p></div>';
 }
 function legalTerms(){
-  return '<div class="legal"><p>Ao criar uma conta, você concorda com estes termos.</p>'+
-  '<h3>Uso permitido</h3><p>O OrganizaAí serve para organizar materiais de estudo. Você é responsável pelo que anexa e deve ter o direito de usar esses materiais. Não envie conteúdo ilegal, ofensivo ou que viole direitos autorais de terceiros.</p>'+
-  '<h3>Sua conta</h3><p>Mantenha a senha em segurança e não a compartilhe. Você pode excluir a conta a qualquer momento em Minha conta.</p>'+
-  '<h3>Limites</h3><p>Cada arquivo pode ter até 25 MB. Podemos limitar ou remover contas e conteúdos que abusem do serviço.</p>'+
-  '<h3>Projeto acadêmico</h3><p>Esta é uma plataforma desenvolvida em contexto acadêmico, oferecida sem garantia de disponibilidade contínua. Guarde cópias de materiais importantes.</p></div>';
+  return '<div class="legal"><p class="hint">Última atualização: '+LEGAL_DATE+'</p>'+
+  '<p>Ao criar uma conta no OrganizaAí, você concorda com estes Termos de uso. Leia também a Política de privacidade.</p>'+
+  '<h3>1. O que é o OrganizaAí</h3><p>Uma plataforma web para estudantes organizarem formações, disciplinas e materiais de estudo. Foi desenvolvida em contexto acadêmico (Engenharia de Produção, Gestão da Qualidade) e é oferecida gratuitamente, no estado em que se encontra.</p>'+
+  '<h3>2. Quem pode usar</h3><p>Pessoas com 13 anos ou mais. Menores de 18 anos devem ter o conhecimento e o consentimento de um responsável legal.</p>'+
+  '<h3>3. Sua conta</h3><p>Você informa dados verdadeiros, mantém a senha em segurança e não a compartilha. Você é responsável pelas atividades feitas na sua conta. Avise-nos se suspeitar de acesso indevido. Você pode excluir a conta a qualquer momento em <strong>Minha conta</strong>.</p>'+
+  '<h3>4. Uso permitido</h3><p>Use a plataforma apenas para organizar materiais de estudo. É proibido: enviar conteúdo ilegal, ofensivo ou que viole direitos de terceiros; enviar vírus ou código malicioso; tentar acessar contas ou dados de outras pessoas; sobrecarregar ou tentar burlar a segurança do serviço; usar a plataforma para armazenar ou distribuir material protegido por direitos autorais sem autorização.</p>'+
+  '<h3>5. Seu conteúdo</h3><p>O conteúdo que você cadastra continua sendo seu. Você nos autoriza apenas a armazená-lo e exibi-lo a você para que a plataforma funcione. Você declara ter o direito de usar o que anexa. Cada arquivo pode ter até 25 MB e só são aceitos os tipos indicados na tela de envio.</p>'+
+  '<h3>6. Disponibilidade e garantias</h3><p>Fazemos o possível para manter o serviço disponível e seguro, mas não garantimos funcionamento ininterrupto nem ausência de erros. Mantenha cópia dos materiais importantes.</p>'+
+  '<h3>7. Limitação de responsabilidade</h3><p>Na extensão permitida pela lei, não nos responsabilizamos por perdas decorrentes de indisponibilidade, falhas, perda de conteúdo causada por ações do próprio usuário ou por conteúdo de terceiros. Isso não afasta direitos que a lei garante a você.</p>'+
+  '<h3>8. Suspensão e encerramento</h3><p>Podemos limitar, suspender ou encerrar contas que violem estes termos ou coloquem o serviço ou outras pessoas em risco. Podemos também encerrar o serviço, avisando com antecedência razoável para que você exporte seus dados em <strong>Minha conta</strong>.</p>'+
+  '<h3>9. Mudanças</h3><p>Estes termos podem ser atualizados. Mudanças relevantes serão avisadas na plataforma; continuar usando depois do aviso significa concordar com a nova versão.</p>'+
+  '<h3>10. Lei aplicável e contato</h3><p>Estes termos seguem a legislação brasileira. Responsável e contato: '+legalWho()+'</p></div>';
 }
 
 /* ---------- aplicação ---------- */
@@ -406,9 +450,9 @@ function viewApp(){
   }
   var demo=S.demo?'<div class="alert info demo-bar" role="status"><div class="alert-row"><span><strong>Modo demonstração.</strong> Os dados são fictícios e nada é salvo: ao sair ou recarregar, tudo volta ao início.</span><button type="button" class="btn btn-sm btn-primary" data-act="toRegister">Criar conta</button></div></div>':'';
   return '<div class="shell"><aside class="side'+(S.nav?' open':'')+'" id="side" aria-label="Menu principal">'+logo('dash')+nav+
-  '<div class="userbox"><div class="who"><span class="ava a" style="width:34px;height:34px;flex:none">'+esc(S.user.username.charAt(0).toUpperCase())+'</span><span>'+esc(S.user.username)+'</span></div><button type="button" class="btn btn-sm" data-act="logout">'+ic('logout',16)+' Sair</button></div></aside>'+
+  '<div class="userbox"><div class="who"><span class="ava a" style="width:34px;height:34px;flex:none">'+esc(S.user.username.charAt(0).toUpperCase())+'</span><span>'+esc(S.user.username)+'</span></div>'+themeBtn(true)+'<button type="button" class="btn btn-sm" data-act="logout">'+ic('logout',16)+' Sair</button></div></aside>'+
   '<div class="scrim'+(S.nav?' open':'')+'" data-act="closeNav"></div>'+
-  '<div class="main"><div class="bar-app"><button type="button" class="icon-btn" data-act="openNav" aria-label="Abrir menu">'+ic('menu',22)+'</button><span class="ttl">'+TITLES[S.page]+'</span></div>'+demo+scope+'<div id="content">'+pageHtml()+'</div></div></div>';
+  '<div class="main"><div class="bar-app"><button type="button" class="icon-btn" data-act="openNav" aria-label="Abrir menu">'+ic('menu',22)+'</button><span class="ttl">'+TITLES[S.page]+'</span>'+themeBtn()+'</div>'+demo+scope+'<div id="content">'+pageHtml()+'</div></div></div>';
 }
 
 function pageHtml(){
@@ -893,6 +937,14 @@ var A={
     var done=function(){ toView('landing'); toast('Você saiu da conta.'); };
     SB.auth.signOut().then(done,done);
   },
+  theme:function(){
+    var n=THEME_NEXT[getTheme()]; applyTheme(n);
+    document.querySelectorAll('[data-act=theme]').forEach(function(b){
+      var lab='Tema: '+THEME_LABEL[n], l=b.getAttribute('data-labeled')==='1';
+      b.setAttribute('aria-label',lab+'. Clique para alterar'); b.title=lab; b.innerHTML=themeIcon(n)+(l?' <span>'+lab+'</span>':'');
+    });
+    toast('Tema: '+THEME_LABEL[n].toLowerCase()+'.');
+  },
   go:function(el){ go(el.dataset.page); },
   openNav:function(){ S.nav=true; $('#side').classList.add('open'); document.querySelector('.scrim').classList.add('open'); },
   closeNav:function(){ S.nav=false; $('#side').classList.remove('open'); document.querySelector('.scrim').classList.remove('open'); },
@@ -1261,6 +1313,7 @@ document.addEventListener('keydown',function(e){
 
 /* ---------- início ---------- */
 (function boot(){
+  applyTheme(getTheme());
   render();
   if(!SB){ S.view='landing'; render(); return; }
   SB.auth.onAuthStateChange(function(ev){

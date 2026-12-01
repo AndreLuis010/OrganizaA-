@@ -315,6 +315,13 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 .hero h1{letter-spacing:-.03em}
 .mock{transform:rotate(.6deg)}
 
+/* tema */
+.theme-btn{color:var(--muted)}
+.theme-btn:hover{color:var(--btn)}
+.userbox .theme-btn{width:100%;justify-content:center}
+.top .actions{align-items:center}
+.bar-app .theme-btn{flex:none}
+
 /* conta e textos legais */
 .kv{margin:0;display:grid;gap:0}
 .kv>div{display:grid;grid-template-columns:minmax(120px,200px) 1fr;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
@@ -324,7 +331,9 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 .danger-zone{border-color:var(--danger);background:var(--danger-soft)}
 .danger-zone h2{color:var(--danger)}
 .legal{display:grid;gap:10px;font-size:14.5px;overflow-wrap:anywhere}
-.legal h3{font-size:15px;margin-top:6px}
+.legal h3{font-size:15px;margin-top:10px}
+.legal p,.legal li{line-height:1.6}
+.modal.wide .legal{max-width:70ch}
 .legal ul{margin:0;padding-left:20px;display:grid;gap:4px}
 
 @media (max-width:520px){

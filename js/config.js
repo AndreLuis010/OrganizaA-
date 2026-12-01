@@ -4,5 +4,6 @@
 window.OA_CONFIG = {
   url: 'https://jzefzyndhviuqulolfbu.supabase.co',
   key: 'sb_publishable_LBQXahkT-dWDmH8bPtu39w_bnlYjCmm',
+  controller: '', // nome do responsável pelo projeto (aparece na Política de privacidade e nos Termos)
   contact: '' // e-mail do responsável pelo projeto (aparece na Política de privacidade)
 };
