@@ -790,7 +790,16 @@ function pgAccount(){
       '<div class="actions"><button type="button" class="btn" data-act="exportData">'+ic('download',16)+' Exportar meus dados</button><button type="button" class="btn" data-act="privacy">Política de privacidade</button><button type="button" class="btn" data-act="terms">Termos de uso</button></div></div>'+
       '<div class="card danger-zone"><h2>Excluir conta</h2><p class="muted" style="margin-bottom:12px">Apaga a conta e todo o conteúdo, inclusive os arquivos anexados. Não dá para desfazer.</p><button type="button" class="btn btn-danger" data-act="deleteAccount">'+ic('trash',16)+' Excluir minha conta</button></div>';
   }
+  out+=installCard();
   return out+'</div>';
+}
+function isStandalone(){ return (window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true; }
+function installCard(){
+  if(isStandalone()) return '<div class="card"><h2>Aplicativo instalado</h2><p class="muted">Você está usando o OrganizaAí como aplicativo.</p></div>';
+  var ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  var how=S.installEv?'<div style="margin-top:12px"><button type="button" class="btn btn-primary" data-act="install">'+ic('download',16)+' Instalar aplicativo</button></div>':
+    '<p class="hint" style="margin-top:8px">'+(ios?'No iPhone/iPad: toque em <strong>Compartilhar</strong> e depois em <strong>Adicionar à Tela de Início</strong>.':'No navegador, abra o menu e escolha <strong>Instalar aplicativo</strong> ou <strong>Adicionar à tela inicial</strong>.')+'</p>';
+  return '<div class="card"><h2>Instalar no celular ou computador</h2><p class="muted">Instale o OrganizaAí para abrir como um aplicativo, com ícone próprio e tela cheia.</p>'+how+'</div>';
 }
 
 /* ---------- formulários (modais) ---------- */
@@ -936,6 +945,10 @@ var A={
     if(S.demo){ toView('landing'); toast('Você saiu da demonstração.'); return; }
     var done=function(){ toView('landing'); toast('Você saiu da conta.'); };
     SB.auth.signOut().then(done,done);
+  },
+  install:function(){
+    var ev=S.installEv; if(!ev) return;
+    ev.prompt(); ev.userChoice.then(function(c){ S.installEv=null; if(S.page==='account') refresh(); if(c&&c.outcome==='accepted') toast('Instalando o OrganizaAí…'); });
   },
   theme:function(){
     var n=THEME_NEXT[getTheme()]; applyTheme(n);
@@ -1312,6 +1325,11 @@ document.addEventListener('keydown',function(e){
 });
 
 /* ---------- início ---------- */
+window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); S.installEv=e; if(S.view==='app'&&S.page==='account') refresh(); });
+window.addEventListener('appinstalled',function(){ S.installEv=null; if(S.page==='account') refresh(); toast('OrganizaAí instalado.'); });
+window.addEventListener('offline',function(){ toast('Você está sem internet. Seus dados voltam quando a conexão voltar.',true); });
+window.addEventListener('online',function(){ toast('Conexão restabelecida.'); });
+if('serviceWorker' in navigator&&location.protocol!=='file:') window.addEventListener('load',function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
 (function boot(){
   applyTheme(getTheme());
   render();

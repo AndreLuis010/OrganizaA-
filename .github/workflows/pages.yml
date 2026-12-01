@@ -25,13 +25,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verificar sintaxe do JavaScript
-        run: node --check js/app.js && node --check js/config.js
+        run: node --check js/app.js && node --check js/config.js && node --check js/theme.js && node --check sw.js
 
       - name: Montar a pasta publicada
         run: |
           mkdir _site
-          cp index.html 404.html favicon.svg .nojekyll _site/
-          cp -r css js vendor _site/
+          cp index.html 404.html favicon.svg .nojekyll manifest.webmanifest sw.js _site/
+          cp -r css js vendor icons _site/
           # Se você criar novas pastas de arquivos do site (por exemplo, img), adicione-as aqui:
           # cp -r img _site/
 
